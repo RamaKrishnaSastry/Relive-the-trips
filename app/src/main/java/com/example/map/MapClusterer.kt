@@ -23,8 +23,9 @@ object MapClusterer {
             return pins.map { MapClusterItem.SinglePin(it) }
         }
 
-        // Distance threshold in degrees derived from zoom level
+        // Distance threshold in degrees derived from zoom level (compare squared to avoid sqrt)
         val thresholdDegrees = calculateThresholdDegrees(zoomLevel)
+        val thresholdSq = thresholdDegrees * thresholdDegrees
 
         val remaining = pins.toMutableList()
         val result = mutableListOf<MapClusterItem>()
@@ -36,11 +37,11 @@ object MapClusterer {
             val iterator = remaining.iterator()
             while (iterator.hasNext()) {
                 val candidate = iterator.next()
-                val dist = distanceDegrees(
+                val distSq = distanceDegreesSq(
                     seed.latitude, seed.longitude,
                     candidate.latitude, candidate.longitude
                 )
-                if (dist <= thresholdDegrees) {
+                if (distSq <= thresholdSq) {
                     clusterGroup.add(candidate)
                     iterator.remove()
                 }
@@ -49,9 +50,16 @@ object MapClusterer {
             if (clusterGroup.size == 1) {
                 result.add(MapClusterItem.SinglePin(seed))
             } else {
-                val avgLat = clusterGroup.map { it.latitude }.average()
-                val avgLng = clusterGroup.map { it.longitude }.average()
-                val hasWishlist = clusterGroup.any { it.isWishlist }
+                var sumLat = 0.0
+                var sumLng = 0.0
+                var hasWishlist = false
+                for (p in clusterGroup) {
+                    sumLat += p.latitude
+                    sumLng += p.longitude
+                    if (p.isWishlist) hasWishlist = true
+                }
+                val avgLat = sumLat / clusterGroup.size
+                val avgLng = sumLng / clusterGroup.size
 
                 result.add(
                     MapClusterItem.Cluster(
@@ -75,10 +83,10 @@ object MapClusterer {
         return 360.0 / denominator
     }
 
-    private fun distanceDegrees(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    private fun distanceDegreesSq(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
         val dLat = lat1 - lat2
         val dLon = lon1 - lon2
-        return sqrt(dLat * dLat + dLon * dLon)
+        return dLat * dLat + dLon * dLon
     }
 
     /**

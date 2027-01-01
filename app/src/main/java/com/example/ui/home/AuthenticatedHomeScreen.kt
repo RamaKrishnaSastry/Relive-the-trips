@@ -1,30 +1,40 @@
 package com.example.ui.home
 
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.Luggage
+import androidx.compose.material.icons.outlined.Map
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -54,7 +64,8 @@ object Routes {
 
     fun visitDetail(visitId: String) = "visit_detail/$visitId"
     fun addVisit(lat: Double? = null, lng: Double? = null, name: String = ""): String {
-        return "add_visit?lat=${lat ?: ""}&lng=${lng ?: ""}&name=$name"
+        val encodedName = Uri.encode(name)
+        return "add_visit?lat=${lat ?: ""}&lng=${lng ?: ""}&name=$encodedName"
     }
 }
 
@@ -81,30 +92,33 @@ fun AuthenticatedHomeScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            androidx.compose.animation.AnimatedVisibility(
+            AnimatedVisibility(
                 visible = !isOnline,
-                enter = androidx.compose.animation.expandVertically(),
-                exit = androidx.compose.animation.shrinkVertically()
+                enter = expandVertically(),
+                exit = shrinkVertically()
             ) {
-                androidx.compose.material3.Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    androidx.compose.foundation.layout.Row(
-                        modifier = Modifier.padding(8.dp).statusBarsPadding(),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                    Row(
+                        modifier = Modifier
+                            .statusBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        androidx.compose.material3.Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Default.CloudOff,
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
-                        androidx.compose.foundation.layout.Spacer(modifier = Modifier.size(8.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            "You're offline. Saved places still work.",
+                            text = stringResource(R.string.offline_saved_only),
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
@@ -113,46 +127,100 @@ fun AuthenticatedHomeScreen(
         },
         bottomBar = {
             if (showBottomBar) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.navigationBarsPadding()
-                ) {
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.MAP,
-                        onClick = {
-                            navController.navigate(Routes.MAP) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(Icons.Default.Map, contentDescription = stringResource(R.string.tab_map), modifier = Modifier.size(24.dp)) },
-                        label = { Text(stringResource(R.string.tab_map)) }
+                val navItemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
                     )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.TRIPS,
-                        onClick = {
-                            navController.navigate(Routes.TRIPS) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(Icons.Default.Luggage, contentDescription = stringResource(R.string.tab_trips), modifier = Modifier.size(24.dp)) },
-                        label = { Text(stringResource(R.string.tab_trips)) }
-                    )
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.YOU,
-                        onClick = {
-                            navController.navigate(Routes.YOU) {
-                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        },
-                        icon = { Icon(Icons.Default.Person, contentDescription = stringResource(R.string.tab_you), modifier = Modifier.size(24.dp)) },
-                        label = { Text(stringResource(R.string.tab_you)) }
-                    )
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
+                    ) {
+                        val mapSelected = currentRoute == Routes.MAP
+                        NavigationBarItem(
+                            selected = mapSelected,
+                            onClick = {
+                                navController.navigate(Routes.MAP) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (mapSelected) Icons.Filled.Map else Icons.Outlined.Map,
+                                    contentDescription = stringResource(R.string.tab_map),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.tab_map),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            colors = navItemColors
+                        )
+
+                        val tripsSelected = currentRoute == Routes.TRIPS
+                        NavigationBarItem(
+                            selected = tripsSelected,
+                            onClick = {
+                                navController.navigate(Routes.TRIPS) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (tripsSelected) Icons.Filled.Luggage else Icons.Outlined.Luggage,
+                                    contentDescription = stringResource(R.string.tab_trips),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.tab_trips),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            colors = navItemColors
+                        )
+
+                        val youSelected = currentRoute == Routes.YOU
+                        NavigationBarItem(
+                            selected = youSelected,
+                            onClick = {
+                                navController.navigate(Routes.YOU) {
+                                    popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (youSelected) Icons.Filled.Person else Icons.Outlined.Person,
+                                    contentDescription = stringResource(R.string.tab_you),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.tab_you),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            colors = navItemColors
+                        )
+                    }
                 }
             }
         }
@@ -168,13 +236,11 @@ fun AuthenticatedHomeScreen(
                 val visits by templeViewModel.allVisits.collectAsStateWithLifecycle()
                 val places by templeViewModel.allPlaces.collectAsStateWithLifecycle()
                 val categories by templeViewModel.allCategories.collectAsStateWithLifecycle()
-                val defaultMapLayer by templeViewModel.defaultMapLayer.collectAsStateWithLifecycle()
 
                 NativeSatelliteMap(
                     visits = visits,
                     places = places,
                     categories = categories,
-                    defaultMapLayer = defaultMapLayer,
                     onRequestAddVisitAtCoordinates = { lat, lng, name ->
                         navController.navigate(Routes.addVisit(lat, lng, name))
                     },
@@ -214,7 +280,15 @@ fun AuthenticatedHomeScreen(
                 VisitDetailScreen(
                     visitId = visitId,
                     viewModel = templeViewModel,
-                    onBack = { navController.popBackStack() }
+                    onBack = { navController.popBackStack() },
+                    onShowOnMap = { lat, lng, placeName ->
+                        templeViewModel.focusOnPlace(lat, lng, 16.0f, placeName)
+                        navController.navigate(Routes.MAP) {
+                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                 )
             }
 
@@ -238,7 +312,7 @@ fun AuthenticatedHomeScreen(
                     categories = categories,
                     templeViewModel = templeViewModel,
                     onDismiss = { navController.popBackStack() },
-                    onSaveVisit = { vName, lat, lng, start, end, catIds, deity, arch, prayers, food, notes, isWishlist ->
+                    onSaveVisit = { vName, lat, lng, start, end, catIds, deity, arch, prayers, food, notes, isWishlist, photoUris ->
                         templeViewModel.addFullTempleVisit(
                             name = vName,
                             latitude = lat,
@@ -252,7 +326,8 @@ fun AuthenticatedHomeScreen(
                             nearbyFood = food,
                             notes = notes,
                             isWishlist = isWishlist,
-                            userEmail = user.email
+                            userEmail = user.email,
+                            photoUris = photoUris
                         )
                         navController.popBackStack()
                     },

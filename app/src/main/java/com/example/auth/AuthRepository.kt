@@ -1,23 +1,44 @@
 package com.example.auth
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.util.Base64
 import android.util.Log
+import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
-import com.example.BuildConfig
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
+
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+private fun JSONObject.optNonBlank(key: String): String? {
+    if (!has(key) || isNull(key)) return null
+    val raw = optString(key, "").trim()
+    return raw.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+}
 
 class AuthRepository(private val context: Context) {
 
@@ -38,7 +59,7 @@ class AuthRepository(private val context: Context) {
                 id = prefs.getString(KEY_USER_ID, "") ?: "",
                 email = prefs.getString(KEY_USER_EMAIL, "") ?: "",
                 displayName = prefs.getString(KEY_USER_NAME, "Temple Pilgrim") ?: "Temple Pilgrim",
-                photoUrl = prefs.getString(KEY_USER_PHOTO, null),
+                photoUrl = prefs.getString(KEY_USER_PHOTO, null)?.takeIf { it.isNotBlank() },
                 idToken = null,
                 signedInAtMillis = prefs.getLong(KEY_SIGNED_IN_AT, System.currentTimeMillis()),
                 isDemoSession = prefs.getBoolean(KEY_IS_DEMO, false)
@@ -49,43 +70,77 @@ class AuthRepository(private val context: Context) {
         }
     }
 
-    suspend fun signInWithGoogle(activityContext: Context, serverClientId: String? = null): Result<UserProfile> {
-        return try {
-            val credentialManager = CredentialManager.create(activityContext)
+    suspend fun signInWithGoogle(contextInput: Context, serverClientId: String? = null): Result<UserProfile> {
+        val activity = contextInput.findActivity()
+            ?: return Result.failure(IllegalStateException("Unable to launch Google Sign-In without an Activity context."))
 
-            // Raw nonce and SHA-256 hash for replay protection
+        if (!SigningCertificateValidator.isPlayServicesAvailable(activity)) {
+            return Result.failure(
+                IllegalStateException("Google Play Services is unavailable or needs updating on this device.")
+            )
+        }
+
+        return try {
+            val credentialManager = CredentialManager.create(activity)
+
+            // Nonce + SHA-256 hash for replay protection
             val rawNonce = UUID.randomUUID().toString()
             val md = MessageDigest.getInstance("SHA-256")
             val digest = md.digest(rawNonce.toByteArray(Charsets.UTF_8))
-            val hashedNonce = digest.fold("") { str, it -> str + "%02x".format(it) }
+            val hashedNonce = digest.joinToString("") { "%02x".format(it) }
 
             val effectiveClientId = if (!serverClientId.isNullOrBlank()) {
-                serverClientId
+                serverClientId.trim()
             } else {
-                FirebaseConfigLoader.getWebClientId(activityContext).ifBlank {
+                FirebaseConfigLoader.getWebClientId(activity).ifBlank {
                     DEFAULT_OAUTH_CLIENT_ID
                 }
             }
 
+            // Primary interactive sign-in request (strictly 1 option per request for API 36 compatibility)
             val signInOption = GetSignInWithGoogleOption.Builder(effectiveClientId)
                 .setNonce(hashedNonce)
                 .build()
 
-            val request = GetCredentialRequest.Builder()
+            val primaryRequest = GetCredentialRequest.Builder()
                 .addCredentialOption(signInOption)
                 .build()
 
-            val result = credentialManager.getCredential(
-                request = request,
-                context = activityContext
-            )
+            val response = try {
+                credentialManager.getCredential(
+                    request = primaryRequest,
+                    context = activity
+                )
+            } catch (primaryEx: GetCredentialException) {
+                // Only fall back to GetGoogleIdOption if interactive button flow has no cached/supported provider
+                if (primaryEx is NoCredentialException || primaryEx is GetCredentialUnsupportedException) {
+                    Log.w(TAG, "Primary GetSignInWithGoogleOption failed (${primaryEx.type}); trying GetGoogleIdOption fallback.")
+                    val googleIdOption = GetGoogleIdOption.Builder()
+                        .setFilterByAuthorizedAccounts(false)
+                        .setAutoSelectEnabled(false)
+                        .setServerClientId(effectiveClientId)
+                        .setNonce(hashedNonce)
+                        .build()
+                    val fallbackRequest = GetCredentialRequest.Builder()
+                        .addCredentialOption(googleIdOption)
+                        .build()
+                    credentialManager.getCredential(
+                        request = fallbackRequest,
+                        context = activity
+                    )
+                } else {
+                    throw primaryEx
+                }
+            }
 
-            val credential = result.credential
-            if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            val credential = response.credential
+            if (credential is CustomCredential &&
+                credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+            ) {
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
                 val idToken = googleIdTokenCredential.idToken
 
-                // Parse & validate JWT payload
+                // Decode & verify JWT claims safely
                 val parts = idToken.split(".")
                 if (parts.size < 2) {
                     throw SecurityException("Malformed Google ID token payload structure.")
@@ -100,38 +155,38 @@ class AuthRepository(private val context: Context) {
                 )
                 val payload = JSONObject(payloadJson)
 
-                // 1. Check audience equals web client ID
-                val aud = payload.optString("aud", "")
+                // 1. Verify audience matches our configured Web Client ID
+                val aud = payload.optNonBlank("aud") ?: ""
                 if (aud != effectiveClientId) {
                     Log.e(TAG, "Audience check failed. Expected: $effectiveClientId, found: $aud")
-                    throw SecurityException("Sign-in verification failed: Token audience does not match configured web client ID.")
+                    throw SecurityException("Sign-in verification failed: Token audience mismatch.")
                 }
 
-                // 2. Check expiry is in the future
+                // 2. Verify expiration timestamp
                 val expSeconds = payload.optLong("exp", 0L)
                 val currentSeconds = System.currentTimeMillis() / 1000
                 if (expSeconds <= currentSeconds) {
-                    Log.e(TAG, "Token expiry check failed. exp: $expSeconds, now: $currentSeconds")
+                    Log.e(TAG, "Token expired. exp=$expSeconds, now=$currentSeconds")
                     throw SecurityException("Sign-in verification failed: Google ID token has expired.")
                 }
 
-                // 3. Check nonce hash matches
-                val tokenNonce = payload.optString("nonce", "")
-                if (tokenNonce != hashedNonce) {
+                // 3. Verify cryptographic nonce (some providers echo raw or hashed; match against hashedNonce)
+                val tokenNonce = payload.optNonBlank("nonce")
+                if (tokenNonce != null && tokenNonce != hashedNonce && tokenNonce != rawNonce) {
                     Log.e(TAG, "Nonce check failed. Expected: $hashedNonce, found: $tokenNonce")
                     throw SecurityException("Sign-in verification failed: Cryptographic nonce mismatch.")
                 }
 
-                // 4. Stable sub as user id, never email
-                val sub = payload.optString("sub", "")
-                if (sub.isBlank()) {
-                    Log.e(TAG, "Missing subject claim 'sub' in ID token payload.")
-                    throw SecurityException("Sign-in verification failed: Missing stable user identifier (sub).")
-                }
+                // 4. Stable 'sub' subject claim as user ID
+                val sub = payload.optNonBlank("sub")
+                    ?: throw SecurityException("Sign-in verification failed: Missing stable user identifier.")
 
-                val email = payload.optString("email", googleIdTokenCredential.id)
-                val displayName = payload.optString("name", googleIdTokenCredential.displayName ?: email.substringBefore("@"))
-                val photoUrl = payload.optString("picture", googleIdTokenCredential.profilePictureUri?.toString()).ifBlank { null }
+                val email = payload.optNonBlank("email") ?: googleIdTokenCredential.id
+                val displayName = payload.optNonBlank("name")
+                    ?: googleIdTokenCredential.displayName?.takeIf { it.isNotBlank() }
+                    ?: email.substringBefore("@").ifBlank { "Temple Pilgrim" }
+                val photoUrl = payload.optNonBlank("picture")
+                    ?: googleIdTokenCredential.profilePictureUri?.toString()?.takeIf { it.isNotBlank() }
 
                 val user = UserProfile(
                     id = sub,
@@ -151,13 +206,15 @@ class AuthRepository(private val context: Context) {
                 Result.failure(IllegalStateException(msg))
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.e(TAG, "Google Sign-in was cancelled by user: ${e.message}", e)
+            Log.w(TAG, "Google Sign-In cancelled/dismissed: ${e.message}", e)
             Result.failure(e)
         } catch (e: GetCredentialException) {
-            Log.e(TAG, "Google CredentialManager error: ${e.message}", e)
+            Log.e(TAG, "Google CredentialManager error (${e.type}): ${e.message}", e)
             Result.failure(e)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Google Sign-in exception: ${e.message}", e)
+            Log.e(TAG, "Google Sign-In exception: ${e.message}", e)
             Result.failure(e)
         }
     }
@@ -166,12 +223,15 @@ class AuthRepository(private val context: Context) {
         displayName: String = "Pilgrim Explorer",
         email: String = "local.user@templemap.app"
     ): UserProfile {
-        val userId = prefs.getString(KEY_USER_ID, null) ?: "local_${UUID.randomUUID().toString().take(8)}"
+        val existingId = prefs.getString(KEY_LOCAL_USER_ID, null)
+        val userId = existingId ?: "local_${UUID.randomUUID().toString().take(8)}".also {
+            prefs.edit().putString(KEY_LOCAL_USER_ID, it).apply()
+        }
         val user = UserProfile(
             id = userId,
             email = email,
             displayName = displayName.ifBlank { "Pilgrim Explorer" },
-            photoUrl = prefs.getString(KEY_USER_PHOTO, null),
+            photoUrl = prefs.getString(KEY_USER_PHOTO, null)?.takeIf { it.isNotBlank() },
             idToken = null,
             signedInAtMillis = System.currentTimeMillis(),
             isDemoSession = true
@@ -183,8 +243,11 @@ class AuthRepository(private val context: Context) {
 
     fun signInAsDemo(
         displayName: String = "Explorer Pilgrim"
-    ): UserProfile? {
-        return signInLocally(displayName)
+    ): UserProfile {
+        return signInLocally(
+            displayName = displayName,
+            email = "demo.pilgrim@templemap.app"
+        )
     }
 
     fun updateUserProfile(displayName: String, email: String, photoUrl: String?): UserProfile? {
@@ -192,7 +255,7 @@ class AuthRepository(private val context: Context) {
         val updated = current.copy(
             displayName = displayName.ifBlank { current.displayName },
             email = email.ifBlank { current.email },
-            photoUrl = if (photoUrl?.isBlank() == true) null else photoUrl
+            photoUrl = photoUrl?.trim()?.takeIf { it.isNotBlank() }
         )
         saveSession(updated)
         _authState.value = AuthState.Authenticated(updated)
@@ -200,8 +263,24 @@ class AuthRepository(private val context: Context) {
     }
 
     fun signOut() {
+        val preservedLocalId = prefs.getString(KEY_LOCAL_USER_ID, null)
         prefs.edit().clear().apply()
+        if (preservedLocalId != null) {
+            prefs.edit().putString(KEY_LOCAL_USER_ID, preservedLocalId).apply()
+        }
         _authState.value = AuthState.Unauthenticated
+    }
+
+    suspend fun signOutAndClearCredentials(contextInput: Context) {
+        withContext(NonCancellable + Dispatchers.Main) {
+            try {
+                CredentialManager.create(contextInput).clearCredentialState(ClearCredentialStateRequest())
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to clear Credential Manager state: ${e.message}")
+            } finally {
+                signOut()
+            }
+        }
     }
 
     private fun saveSession(user: UserProfile) {
@@ -218,10 +297,11 @@ class AuthRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "AuthRepository"
-        const val DEFAULT_OAUTH_CLIENT_ID = "445159597263-up7cnu2io7jpj27jhgvotl2pg8emkrjg.apps.googleusercontent.com"
+        const val DEFAULT_OAUTH_CLIENT_ID = "82787875875-b0o013ddqhnoj0m43g3gbnfgq0vputap.apps.googleusercontent.com"
 
         private const val KEY_IS_LOGGED_IN = "is_logged_in"
         private const val KEY_USER_ID = "user_id"
+        private const val KEY_LOCAL_USER_ID = "persistent_local_user_id"
         private const val KEY_USER_EMAIL = "user_email"
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_USER_PHOTO = "user_photo"

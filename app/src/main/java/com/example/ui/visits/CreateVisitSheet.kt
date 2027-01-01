@@ -3,6 +3,7 @@ package com.example.ui.visits
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -22,27 +23,29 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TempleHindu
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,19 +68,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
 import com.example.data.model.CategoryEntity
+import com.example.data.network.NetworkResult
+import com.example.data.places.SearchResultType
 import com.example.data.places.TemplePlacesCatalog
-import com.example.ui.theme.TerracottaPrimary
-import com.example.ui.theme.WishlistOrchid
-import kotlinx.coroutines.delay
+import com.example.data.places.UnifiedSearchResult
+import com.example.ui.viewmodel.TempleViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -89,7 +100,7 @@ fun CreateVisitSheet(
     initialLongitude: Double? = null,
     initialName: String = "",
     categories: List<CategoryEntity>,
-    templeViewModel: com.example.ui.viewmodel.TempleViewModel,
+    templeViewModel: TempleViewModel,
     onDismiss: () -> Unit,
     onSaveVisit: (
         name: String,
@@ -103,41 +114,45 @@ fun CreateVisitSheet(
         prayers: String,
         nearbyFood: String,
         notes: String,
-        isWishlist: Boolean
+        isWishlist: Boolean,
+        photoUris: List<Uri>
     ) -> Unit,
     onOpenAddCustomCategory: () -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
 
-    val searchQuery by templeViewModel.searchQuery.collectAsStateWithLifecycle()
-    val searchResultsState by templeViewModel.searchResults.collectAsStateWithLifecycle()
-    val isSearching by templeViewModel.isSearching.collectAsStateWithLifecycle()
-    val isOnline by templeViewModel.isOnline.collectAsStateWithLifecycle()
+    val searchQuery by templeViewModel.createSearchQuery.collectAsStateWithLifecycle()
+    val searchResultsState by templeViewModel.createSearchResults.collectAsStateWithLifecycle()
+    val quickSuggestions by templeViewModel.quickSuggestions.collectAsStateWithLifecycle()
+    val isSearching by templeViewModel.isCreateSearching.collectAsStateWithLifecycle()
 
     var showSearchResults by remember { mutableStateOf(false) }
-
-    LaunchedEffect(initialName) {
-        if (initialName.isNotBlank()) {
-            templeViewModel.updateSearchQuery(initialName)
-        }
-    }
 
     var placeName by remember { mutableStateOf(initialName) }
     var latStr by remember { mutableStateOf(initialLatitude?.toString() ?: "") }
     var lngStr by remember { mutableStateOf(initialLongitude?.toString() ?: "") }
 
-    // Default to today
+    LaunchedEffect(initialName) {
+        templeViewModel.updateCreateSearchQuery(initialName)
+        templeViewModel.loadQuickSuggestions()
+    }
+
     var startDateMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var showStartDatePicker by remember { mutableStateOf(false) }
 
-    // Photo picker (selected photo uri)
-    var selectedPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    val selectedPhotoUris = remember { mutableStateListOf<Uri>() }
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            selectedPhotoUri = uri
-            Toast.makeText(context, "Photo attached", Toast.LENGTH_SHORT).show()
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 8)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { uri ->
+                if (!selectedPhotoUris.contains(uri)) {
+                    selectedPhotoUris.add(uri)
+                }
+            }
+            Toast.makeText(context, "${uris.size} photo(s) attached", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -170,7 +185,7 @@ fun CreateVisitSheet(
                 }) { Text("OK") }
             },
             dismissButton = {
-                TextButton(onClick = { showStartDatePicker = false }) { Text("Cancel") }
+                TextButton(onClick = { showStartDatePicker = false }) { Text(stringResource(R.string.cancel)) }
             }
         ) {
             DatePicker(state = datePickerState)
@@ -182,124 +197,288 @@ fun CreateVisitSheet(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 16.dp,
+            tonalElevation = 0.dp,
+            shadowElevation = 20.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 40.dp)
+                .padding(top = 48.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                    .padding(horizontal = 22.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Drag Handle
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.outline)
+                    )
+                }
+
                 // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "New Temple Visit",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                    )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    Column {
+                        Text(
+                            text = "New Temple Visit",
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                        Text(
+                            text = "Record a sacred place in your atlas",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.close),
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
 
-                // 1. Place Search Field
-                Box(modifier = Modifier.fillMaxWidth()) {
+                // 1. Place Finder & Custom Name Field
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val selectItem: (UnifiedSearchResult) -> Unit = { item ->
+                        placeName = item.name
+                        templeViewModel.updateCreateSearchQuery(item.name)
+                        latStr = item.latitude.toString()
+                        lngStr = item.longitude.toString()
+                        val catalogMatch = TemplePlacesCatalog.findMatch(item.name, item.latitude, item.longitude)
+                        if (catalogMatch != null) {
+                            if (deity.isBlank()) deity = catalogMatch.deity
+                            if (architecture.isBlank()) architecture = catalogMatch.architecture
+                            if (nearbyFood.isBlank()) nearbyFood = catalogMatch.nearbyFood
+                        } else if (nearbyFood.isBlank() && item.cityState != null) {
+                            nearbyFood = "Try food in ${item.cityState}"
+                        }
+                        showSearchResults = false
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    }
+
                     OutlinedTextField(
                         value = searchQuery,
-                        onValueChange = {
-                            templeViewModel.updateSearchQuery(it)
-                            showSearchResults = it.isNotBlank()
+                        onValueChange = { typed ->
+                            placeName = typed
+                            templeViewModel.updateCreateSearchQuery(typed)
+                            showSearchResults = true
                         },
                         label = { Text("Search Place / Temple *") },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        },
+                        trailingIcon = {
+                            if (isSearching) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else if (searchQuery.isNotBlank()) {
+                                IconButton(onClick = {
+                                    placeName = ""
+                                    templeViewModel.updateCreateSearchQuery("")
+                                    showSearchResults = true
+                                }) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                templeViewModel.triggerCreateSearchNow(searchQuery)
+                                showSearchResults = true
+                                keyboardController?.hide()
+                            }
+                        ),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    templeViewModel.loadQuickSuggestions()
+                                    showSearchResults = true
+                                }
+                            }
                             .testTag("place_search_input")
                     )
 
+                    if (latStr.toDoubleOrNull() != null && lngStr.toDoubleOrNull() != null) {
+                        Text(
+                            text = "Coordinates: %.5f, %.5f".format(Locale.US, latStr.toDouble(), lngStr.toDouble()),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "Search by temple, city, deity, or coordinates (lat, lon) to lock pin.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                    }
+
                     if (showSearchResults) {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            tonalElevation = 8.dp,
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+                            shadowElevation = 6.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 60.dp)
-                                .heightIn(max = 300.dp)
+                                .heightIn(max = 260.dp)
                         ) {
-                            when (val state = searchResultsState) {
-                                is com.example.data.network.NetworkResult.Success -> {
-                                    val results = state.data.take(8)
-                                    Column(modifier = Modifier.padding(8.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        val saved = results.filter { it.type == com.example.data.places.SearchResultType.SAVED }
-                                        val temples = results.filter { it.type == com.example.data.places.SearchResultType.TEMPLE }
-                                        val others = results.filter { it.type != com.example.data.places.SearchResultType.SAVED && it.type != com.example.data.places.SearchResultType.TEMPLE }
+                            if (searchQuery.trim().length < 2) {
+                                if (quickSuggestions.isNotEmpty()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .padding(8.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        SearchSectionLabel(stringResource(R.string.suggested_places))
+                                        quickSuggestions.forEach { item ->
+                                            SearchResultRow(item) { selectItem(item) }
+                                        }
+                                    }
+                                }
+                            } else {
+                                when (val state = searchResultsState) {
+                                    is NetworkResult.Success -> {
+                                        val results = state.data.take(10)
+                                        Column(
+                                            modifier = Modifier
+                                                .padding(8.dp)
+                                                .verticalScroll(rememberScrollState()),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            if (isSearching) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(14.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        text = stringResource(R.string.searching_openstreetmap),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                            val saved = results.filter { it.type == SearchResultType.SAVED }
+                                            val temples = results.filter { it.type == SearchResultType.TEMPLE }
+                                            val others = results.filter { it.type != SearchResultType.SAVED && it.type != SearchResultType.TEMPLE }
 
-                                        if (saved.isNotEmpty()) {
-                                            SearchSectionLabel("Saved")
-                                            for (item in saved) {
-                                                SearchResultRow(item) {
-                                                    placeName = item.name
-                                                    templeViewModel.updateSearchQuery(item.name)
-                                                    latStr = item.latitude.toString()
-                                                    lngStr = item.longitude.toString()
-                                                    showSearchResults = false
+                                            if (saved.isNotEmpty()) {
+                                                SearchSectionLabel(stringResource(R.string.section_saved))
+                                                for (item in saved) {
+                                                    SearchResultRow(item) { selectItem(item) }
                                                 }
                                             }
-                                        }
-                                        if (temples.isNotEmpty()) {
-                                            SearchSectionLabel("Temples")
-                                            for (item in temples) {
-                                                SearchResultRow(item) {
-                                                    placeName = item.name
-                                                    templeViewModel.updateSearchQuery(item.name)
-                                                    latStr = item.latitude.toString()
-                                                    lngStr = item.longitude.toString()
-                                                    if (item.cityState != null) nearbyFood = "Try food in ${item.cityState}"
-                                                    showSearchResults = false
+                                            if (temples.isNotEmpty()) {
+                                                SearchSectionLabel(stringResource(R.string.section_temples))
+                                                for (item in temples) {
+                                                    SearchResultRow(item) { selectItem(item) }
                                                 }
                                             }
-                                        }
-                                        if (others.isNotEmpty()) {
-                                            SearchSectionLabel("More places")
-                                            for (item in others) {
-                                                SearchResultRow(item) {
-                                                    placeName = item.name
-                                                    templeViewModel.updateSearchQuery(item.name)
-                                                    latStr = item.latitude.toString()
-                                                    lngStr = item.longitude.toString()
-                                                    showSearchResults = false
+                                            if (others.isNotEmpty()) {
+                                                SearchSectionLabel(stringResource(R.string.section_more_places))
+                                                for (item in others) {
+                                                    SearchResultRow(item) { selectItem(item) }
                                                 }
                                             }
                                         }
                                     }
-                                }
-                                is com.example.data.network.NetworkResult.Empty -> {
-                                    Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text("No places found", style = MaterialTheme.typography.bodyMedium)
-                                        Text("Try a different name or location", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    is NetworkResult.Empty -> {
+                                        if (isSearching) {
+                                            Column(
+                                                modifier = Modifier.padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                repeat(3) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(40.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(16.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally
+                                            ) {
+                                                Text(stringResource(R.string.no_places_found), style = MaterialTheme.typography.bodyMedium)
+                                                Text(
+                                                    stringResource(R.string.no_places_hint),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
-                                }
-                                is com.example.data.network.NetworkResult.Offline -> {
-                                    Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text("You're offline, showing saved places only", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                                    is NetworkResult.Offline -> {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.offline_saved_only),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
                                     }
-                                }
-                                else -> {
-                                    if (isSearching) {
-                                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            repeat(3) {
-                                                Box(modifier = Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)))
+                                    else -> {
+                                        if (isSearching) {
+                                            Column(
+                                                modifier = Modifier.padding(16.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                repeat(3) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(40.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -309,69 +488,138 @@ fun CreateVisitSheet(
                     }
                 }
 
-                // 2. Date Picker (Default Today)
+                // 2. Date Picker Card
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { showStartDatePicker = true }
                 ) {
                     Row(
                         modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.CalendarMonth, contentDescription = null, tint = TerracottaPrimary, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.CalendarMonth,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Visit Date", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(dateFormatter.format(Date(startDateMillis)), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                            Text(dateFormatter.format(Date(startDateMillis)), style = MaterialTheme.typography.titleSmall)
                         }
                     }
                 }
 
                 // 3. Photo Picker
-                OutlinedButton(
-                    onClick = {
-                        photoPickerLauncher.launch(
-                            androidx.activity.result.PickVisualMediaRequest(
-                                androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
-                            )
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                ) {
-                    Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (selectedPhotoUri != null) "Photo Attached ✓" else "Pick from Google Photos / Gallery")
-                }
-
-                // Wishlist Toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Save as Wishlist", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                    Switch(
-                        checked = isWishlist,
-                        onCheckedChange = { isWishlist = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = WishlistOrchid)
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (selectedPhotoUris.isNotEmpty()) Icons.Default.CheckCircle else Icons.Default.PhotoCamera,
+                            contentDescription = null,
+                            tint = if (selectedPhotoUris.isNotEmpty()) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (selectedPhotoUris.isNotEmpty()) "${selectedPhotoUris.size} Photo(s) Attached"
+                            else "Pick from Gallery / Photos"
+                        )
+                    }
+                    if (selectedPhotoUris.isNotEmpty()) {
+                        IconButton(
+                            onClick = { selectedPhotoUris.clear() }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.clear),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                // Collapsed "More details" Section
+                // 4. Wishlist Toggle Card
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isWishlist) MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bookmark,
+                                contentDescription = null,
+                                tint = if (isWishlist) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text("Save to Wishlist", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Plan for a future visit",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = isWishlist,
+                            onCheckedChange = { isWishlist = it },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onTertiary,
+                                checkedTrackColor = MaterialTheme.colorScheme.tertiary
+                            )
+                        )
+                    }
+                }
+
+                // 5. Collapsible Temple Details
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable { showMoreDetails = !showMoreDetails }
                 ) {
                     Row(
@@ -379,7 +627,7 @@ fun CreateVisitSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("More details (notes, categories & temple fields)", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                        Text("Temple details & notes", style = MaterialTheme.typography.titleSmall)
                         Icon(
                             imageVector = if (showMoreDetails) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                             contentDescription = null
@@ -392,8 +640,7 @@ fun CreateVisitSheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.padding(top = 4.dp)
                     ) {
-                        // Categories
-                        Text("Categories", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                        Text("Categories", style = MaterialTheme.typography.labelLarge)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -408,19 +655,17 @@ fun CreateVisitSheet(
                                         else selectedCategoryIds.add(cat.id)
                                     },
                                     label = { Text(cat.name) },
-                                    shape = RoundedCornerShape(16.dp)
+                                    shape = CircleShape
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        // Optional Temple fields
                         OutlinedTextField(
                             value = deity,
                             onValueChange = { deity = it },
                             label = { Text("Presiding Deity (optional)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -428,6 +673,7 @@ fun CreateVisitSheet(
                             onValueChange = { architecture = it },
                             label = { Text("Architecture (optional)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -435,6 +681,7 @@ fun CreateVisitSheet(
                             onValueChange = { prayers = it },
                             label = { Text("Prayers / Sankalpam (optional)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -442,6 +689,7 @@ fun CreateVisitSheet(
                             onValueChange = { nearbyFood = it },
                             label = { Text("Nearby Food / Prasadam (optional)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -449,25 +697,19 @@ fun CreateVisitSheet(
                             onValueChange = { generalNotes = it },
                             label = { Text("Notes (optional)") },
                             minLines = 2,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
-                // Save Button & Snackbar Toast
+                // Save Button
                 Button(
                     onClick = {
                         val lat = latStr.toDoubleOrNull() ?: return@Button
                         val lng = lngStr.toDoubleOrNull() ?: return@Button
-                        val finalNotes = buildString {
-                            if (generalNotes.isNotBlank()) append(generalNotes)
-                            if (selectedPhotoUri != null) {
-                                if (isNotEmpty()) append(" · ")
-                                append("PhotoUri: $selectedPhotoUri")
-                            }
-                        }
 
                         onSaveVisit(
                             placeName.ifBlank { "Temple" },
@@ -480,22 +722,26 @@ fun CreateVisitSheet(
                             architecture,
                             prayers,
                             nearbyFood,
-                            finalNotes,
-                            isWishlist
+                            generalNotes.trim(),
+                            isWishlist,
+                            selectedPhotoUris.toList()
                         )
                         Toast.makeText(context, "Visit saved successfully", Toast.LENGTH_SHORT).show()
                     },
                     enabled = placeName.isNotBlank() && latStr.toDoubleOrNull() != null && lngStr.toDoubleOrNull() != null,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(54.dp)
                         .testTag("save_visit_confirm_button")
                 ) {
-                    Text("Save", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                    Text(
+                        stringResource(R.string.save),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(20.dp))
             }
         }
     }
@@ -504,17 +750,36 @@ fun CreateVisitSheet(
 @Composable
 private fun SearchSectionLabel(text: String) {
     Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+        text = text.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
     )
 }
 
 @Composable
-private fun SearchResultRow(result: com.example.data.places.UnifiedSearchResult, onClick: () -> Unit) {
+private fun SearchResultRow(result: UnifiedSearchResult, onClick: () -> Unit) {
+    val icon = when (result.type) {
+        SearchResultType.SAVED -> Icons.Default.Place
+        SearchResultType.TEMPLE -> Icons.Default.TempleHindu
+        SearchResultType.CITY -> Icons.Default.LocationCity
+        else -> Icons.Default.Place
+    }
+    val distLabel = result.distanceKm?.let { km ->
+        when {
+            km < 1.0 -> "${(km * 1000).toInt()} m"
+            km < 100.0 -> String.format(Locale.US, "%.1f km", km)
+            else -> "${km.toInt()} km"
+        }
+    }
+    val locationStr = listOfNotNull(result.cityState, result.country)
+        .joinToString(", ")
+        .ifBlank {
+            result.displayName.takeIf { !it.equals(result.name, ignoreCase = true) } ?: ""
+        }
+
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
@@ -524,30 +789,42 @@ private fun SearchResultRow(result: com.example.data.places.UnifiedSearchResult,
             modifier = Modifier.padding(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val icon = when (result.type) {
-                com.example.data.places.SearchResultType.SAVED -> Icons.Default.Place
-                com.example.data.places.SearchResultType.TEMPLE -> Icons.Default.Place
-                com.example.data.places.SearchResultType.CITY -> Icons.Default.Place
-                else -> Icons.Default.Place
-            }
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (result.type == com.example.data.places.SearchResultType.SAVED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = if (result.type == SearchResultType.SAVED) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = result.name,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                val locationStr = listOfNotNull(result.cityState, result.country).joinToString(", ")
                 if (locationStr.isNotBlank()) {
                     Text(
                         text = locationStr,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (distLabel != null) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = distLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }

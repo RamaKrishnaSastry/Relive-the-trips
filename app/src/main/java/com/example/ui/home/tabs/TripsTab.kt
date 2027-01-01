@@ -1,30 +1,51 @@
 package com.example.ui.home.tabs
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Luggage
+import androidx.compose.material.icons.filled.TempleHindu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -36,14 +57,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.foundation.clickable
-import androidx.compose.material.icons.filled.Place
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.ui.text.style.TextOverflow
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.model.PlaceEntity
 import com.example.data.model.TripEntity
 import com.example.data.model.VisitEntity
@@ -63,15 +88,60 @@ fun TripsTab(
     val visits by viewModel.allVisits.collectAsStateWithLifecycle()
     val places by viewModel.allPlaces.collectAsStateWithLifecycle()
     val trips by viewModel.allTrips.collectAsStateWithLifecycle()
+    val selectedTripIdFilter by viewModel.selectedTripIdFilter.collectAsStateWithLifecycle()
 
     val placesMap = remember(places) { places.associateBy { it.id } }
+    val dateFormatter = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
+
+    val tripVisitCounts = remember(visits) {
+        visits.mapNotNull { it.tripId }.groupingBy { it }.eachCount()
+    }
 
     var selectedTabIndex by remember { mutableIntStateOf(0) } // 0 = Visited, 1 = Wishlist
     var showCreateTripDialog by remember { mutableStateOf(false) }
+    var tripToDelete by remember { mutableStateOf<TripEntity?>(null) }
 
-    val filteredVisits = remember(visits, selectedTabIndex) {
-        val state = if (selectedTabIndex == 0) VisitState.VISITED else VisitState.WISHLIST
-        visits.filter { it.state == state }
+    val visitedList = remember(visits, selectedTripIdFilter) {
+        visits.filter {
+            it.state == VisitState.VISITED &&
+                (selectedTripIdFilter == null || it.tripId == selectedTripIdFilter)
+        }
+    }
+    val wishlistList = remember(visits, selectedTripIdFilter) {
+        visits.filter {
+            it.state == VisitState.WISHLIST &&
+                (selectedTripIdFilter == null || it.tripId == selectedTripIdFilter)
+        }
+    }
+    val filteredVisits = if (selectedTabIndex == 0) visitedList else wishlistList
+    val selectedTrip = remember(trips, selectedTripIdFilter) {
+        trips.firstOrNull { it.id == selectedTripIdFilter }
+    }
+
+    tripToDelete?.let { targetTrip ->
+        AlertDialog(
+            onDismissRequest = { tripToDelete = null },
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Delete Collection?", style = MaterialTheme.typography.headlineSmall) },
+            text = {
+                Text("Remove collection \"${targetTrip.name}\"? Your saved temple visits will stay in your journal.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteTrip(targetTrip.id)
+                        tripToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    shape = RoundedCornerShape(12.dp)
+                ) { Text(stringResource(R.string.delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { tripToDelete = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 
     if (showCreateTripDialog) {
@@ -79,21 +149,30 @@ fun TripsTab(
         var tripNotes by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateTripDialog = false },
-            title = { Text("New Trip", fontWeight = FontWeight.SemiBold) },
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = stringResource(R.string.new_trip),
+                    style = MaterialTheme.typography.headlineSmall
+                )
+            },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
                         value = newTripName,
                         onValueChange = { newTripName = it },
-                        label = { Text("Trip Name") },
+                        label = { Text("Trip name") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = tripNotes,
                         onValueChange = { tripNotes = it },
-                        label = { Text("Notes") },
-                        singleLine = true,
+                        label = { Text("Notes (optional)") },
+                        singleLine = false,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -111,124 +190,407 @@ fun TripsTab(
                             showCreateTripDialog = false
                         }
                     },
+                    enabled = newTripName.isNotBlank(),
                     shape = RoundedCornerShape(12.dp)
-                ) { Text("Save") }
+                ) { Text(stringResource(R.string.save)) }
             },
             dismissButton = {
-                TextButton(onClick = { showCreateTripDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showCreateTripDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
             }
         )
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.TopCenter
     ) {
-        // Visited / Wishlist Segmented Toggle
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-            modifier = Modifier.fillMaxWidth()
+        Column(
+            modifier = Modifier
+                .widthIn(max = 640.dp)
+                .fillMaxSize()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            TabRow(
-                selectedTabIndex = selectedTabIndex,
-                containerColor = Color.Transparent,
-                indicator = {},
-                divider = {},
-                modifier = Modifier.padding(4.dp)
-            ) {
-                Tab(
-                    selected = selectedTabIndex == 0,
-                    onClick = { selectedTabIndex = 0 },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (selectedTabIndex == 0) MaterialTheme.colorScheme.surface else Color.Transparent)
-                        .padding(vertical = 10.dp)
-                ) {
-                    Text("Visited", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
-                }
-                Tab(
-                    selected = selectedTabIndex == 1,
-                    onClick = { selectedTabIndex = 1 },
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (selectedTabIndex == 1) MaterialTheme.colorScheme.surface else Color.Transparent)
-                        .padding(vertical = 10.dp)
-                ) {
-                    Text("Wishlist", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
-                }
-            }
-        }
+            Spacer(modifier = Modifier.height(6.dp))
 
-        // Vertical List of Visit Cards or Empty State
-        if (trips.isEmpty() && filteredVisits.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = 40.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+            // Editorial Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.trips_group_title),
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "${visitedList.size} visited · ${wishlistList.size} saved",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalIconButton(
+                        onClick = { showCreateTripDialog = true },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Luggage,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(40.dp)
+                            imageVector = Icons.Default.CreateNewFolder,
+                            contentDescription = stringResource(R.string.new_trip),
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = if (selectedTabIndex == 0) "No visited places recorded yet" else "No wishlist places recorded yet",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                    }
+                    FilledTonalIconButton(
+                        onClick = onOpenAddTemple,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
                         )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(
-                            onClick = onOpenAddTemple,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = stringResource(R.string.add_visit),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
+            // Modern Pill Segmented Control
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    SegmentedPillOption(
+                        label = stringResource(R.string.filter_visited),
+                        count = visitedList.size,
+                        selected = selectedTabIndex == 0,
+                        onClick = { selectedTabIndex = 0 },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SegmentedPillOption(
+                        label = stringResource(R.string.filter_wishlist),
+                        count = wishlistList.size,
+                        selected = selectedTabIndex == 1,
+                        onClick = { selectedTabIndex = 1 },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Active Collection Filter Banner
+            if (selectedTrip != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text("Add Place")
+                            Icon(
+                                imageVector = Icons.Default.FilterList,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Collection: ${selectedTrip.name}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = { viewModel.selectTripFilter(null) }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.clear),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
             }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (filteredVisits.isNotEmpty()) {
-                    items(filteredVisits, key = { it.id }) { visit ->
-                        val place = placesMap[visit.placeId]
-                        VisitCardItem(
-                            visit = visit,
-                            place = place,
-                            onClick = { onOpenVisitDetail(visit.id) }
-                        )
+
+            // Content List or Illustrated Empty State
+            if (visits.isEmpty() && trips.isEmpty()) {
+                EmptyPilgrimageState(
+                    isWishlist = selectedTabIndex == 1,
+                    onAddPlace = onOpenAddTemple,
+                    onCreateTrip = { showCreateTripDialog = true }
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (filteredVisits.isNotEmpty()) {
+                        items(filteredVisits, key = { it.id }) { visit ->
+                            val place = placesMap[visit.placeId]
+                            VisitCardItem(
+                                visit = visit,
+                                place = place,
+                                dateFormatter = dateFormatter,
+                                onClick = { onOpenVisitDetail(visit.id) }
+                            )
+                        }
+                    } else {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = when {
+                                            selectedTrip != null -> "No visits in \"${selectedTrip.name}\""
+                                            selectedTabIndex == 0 -> "No visited temples yet"
+                                            else -> "No wishlist places yet"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = if (selectedTrip != null) {
+                                            "Open any visit and choose Move to trip from the menu."
+                                        } else {
+                                            "Add a temple from the map or tap + above."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (trips.isNotEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp, bottom = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Collections",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = "${trips.size} · tap to filter",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        items(trips, key = { it.id }) { trip ->
+                            TripCardItem(
+                                trip = trip,
+                                visitCount = tripVisitCounts[trip.id] ?: 0,
+                                isSelected = selectedTripIdFilter == trip.id,
+                                dateFormatter = dateFormatter,
+                                onClick = { viewModel.selectTripFilter(trip.id) },
+                                onDeleteClick = { tripToDelete = trip }
+                            )
+                        }
                     }
                 }
+            }
+        }
+    }
+}
 
-                if (trips.isNotEmpty()) {
-                    item {
-                        Text(
-                            text = "Trips",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
+@Composable
+private fun SegmentedPillOption(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "SegmentBg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "SegmentText"
+    )
+
+    Surface(
+        shape = CircleShape,
+        color = bgColor,
+        shadowElevation = if (selected) 2.dp else 0.dp,
+        modifier = modifier
+            .height(44.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = textColor
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                    )
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmptyPilgrimageState(
+    isWishlist: Boolean,
+    onAddPlace: () -> Unit,
+    onCreateTrip: () -> Unit
+) {
+    val previewPainter = if (LocalInspectionMode.current) {
+        painterResource(R.drawable.img_pilgrimage_banner_1798799432309)
+    } else {
+        null
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+            ) {
+                AsyncImage(
+                    model = R.drawable.img_pilgrimage_banner_1798799432309,
+                    contentDescription = null,
+                    placeholder = previewPainter,
+                    error = previewPainter,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.4f to Color.Transparent,
+                                1.0f to MaterialTheme.colorScheme.surface
+                            )
                         )
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = if (isWishlist) "Plan your next darshan" else "Begin your temple journal",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = if (isWishlist) {
+                        "Save temples you wish to visit so they glow softly on your map."
+                    } else {
+                        "Record sacred visits, presiding deities, notes, and cherished photos."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onAddPlace,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.add_visit))
                     }
-                    items(trips, key = { it.id }) { trip ->
-                        TripCardItem(trip = trip)
+                    OutlinedButton(
+                        onClick = onCreateTrip,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text(stringResource(R.string.new_trip))
                     }
                 }
             }
@@ -238,59 +600,133 @@ fun TripsTab(
 
 @Composable
 private fun TripCardItem(
-    trip: TripEntity
+    trip: TripEntity,
+    visitCount: Int,
+    isSelected: Boolean,
+    dateFormatter: SimpleDateFormat,
+    onClick: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
-    val dateFormatter = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-    val startStr = trip.startDate?.let { dateFormatter.format(Date(it)) } ?: "Recent"
-    val endStr = trip.endDate?.let { dateFormatter.format(Date(it)) } ?: ""
-    val dateRangeStr = if (endStr.isNotBlank()) "$startStr - $endStr" else startStr
+    val startStr = remember(trip.startDate) {
+        trip.startDate?.let { dateFormatter.format(Date(it)) } ?: "Recent"
+    }
+    val endStr = remember(trip.endDate) {
+        trip.endDate?.let { dateFormatter.format(Date(it)) } ?: ""
+    }
+    val dateRangeStr = if (endStr.isNotBlank()) "$startStr – $endStr" else startStr
+    val previewPainter = if (LocalInspectionMode.current) {
+        painterResource(R.drawable.img_pilgrimage_banner_1798799432309)
+    } else {
+        null
+    }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
+        ),
+        shadowElevation = if (isSelected) 4.dp else 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onClick)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            // Cover Photo placeholder box
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(156.dp)
+        ) {
+            AsyncImage(
+                model = R.drawable.img_pilgrimage_banner_1798799432309,
+                contentDescription = trip.name,
+                placeholder = previewPainter,
+                error = previewPainter,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.15f),
+                            0.5f to Color.Black.copy(alpha = 0.35f),
+                            1.0f to Color(0xFF14100D).copy(alpha = 0.9f)
+                        )
+                    )
+            )
+
+            // Top row: Visit count badge & delete button
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(130.dp)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Luggage,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(
-                text = trip.name,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.55f)
+                ) {
+                    Text(
+                        text = "$visitCount ${if (visitCount == 1) "temple" else "temples"}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+
+                IconButton(onClick = onDeleteClick) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.5f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete ${trip.name}",
+                            tint = Color.White,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(18.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Luggage,
+                        contentDescription = null,
+                        tint = Color(0xFFF0C674),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = dateRangeStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFE7DAC8)
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = dateRangeStr,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "Stops: Pilgrimage",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.primary
+                    text = trip.name,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Color(0xFFFBF5EC),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -301,70 +737,104 @@ private fun TripCardItem(
 private fun VisitCardItem(
     visit: VisitEntity,
     place: PlaceEntity?,
+    dateFormatter: SimpleDateFormat,
     onClick: () -> Unit
 ) {
-    val dateFormatter = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-    val dateStr = dateFormatter.format(Date(visit.startDate))
+    val dateStr = remember(visit.startDate) { dateFormatter.format(Date(visit.startDate)) }
+    val isWishlist = visit.state == VisitState.WISHLIST
+    val badgeContainer = if (isWishlist) MaterialTheme.colorScheme.tertiaryContainer
+    else MaterialTheme.colorScheme.primaryContainer
+    val badgeContent = if (isWishlist) MaterialTheme.colorScheme.onTertiaryContainer
+    else MaterialTheme.colorScheme.onPrimaryContainer
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+        shadowElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Rounded icon emblem
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(badgeContainer),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = if (visit.state == VisitState.WISHLIST) Icons.Default.Star else Icons.Default.Place,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Text(
-                        text = place?.name ?: "Temple Place",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = dateStr,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(
+                    imageVector = if (isWishlist) Icons.Default.Bookmark else Icons.Default.TempleHindu,
+                    contentDescription = null,
+                    tint = badgeContent,
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
-            if (!visit.deity.isNullOrBlank() || !visit.notes.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                if (!visit.deity.isNullOrBlank()) {
-                    Text(
-                        text = "Deity: ${visit.deity}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = place?.name ?: "Sacred Place",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Spacer(modifier = Modifier.height(3.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CalendarMonth,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
                     )
+                    Text(
+                        text = dateStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!visit.deity.isNullOrBlank()) {
+                        Text(
+                            text = "·  ${visit.deity}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+
                 if (!visit.notes.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = visit.notes,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp)
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = stringResource(R.string.open),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

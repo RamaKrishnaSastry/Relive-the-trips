@@ -75,8 +75,14 @@ interface TripDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTrip(trip: TripEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTrips(trips: List<TripEntity>)
+
     @Query("SELECT * FROM trips WHERE ownerId = :ownerId ORDER BY startDate DESC")
     fun getAllTrips(ownerId: String): Flow<List<TripEntity>>
+
+    @Query("SELECT * FROM trips WHERE ownerId = :ownerId")
+    suspend fun getAllTripsList(ownerId: String): List<TripEntity>
 
     @Query("SELECT * FROM trips WHERE id = :id LIMIT 1")
     suspend fun getTripById(id: String): TripEntity?
@@ -92,6 +98,9 @@ interface TripDao {
 interface VisitDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertVisit(visit: VisitEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertVisits(visits: List<VisitEntity>)
 
     @Update
     suspend fun updateVisit(visit: VisitEntity)

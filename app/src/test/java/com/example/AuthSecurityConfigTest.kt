@@ -23,7 +23,7 @@ class AuthSecurityConfigTest {
 
         assertNotNull("Config should not be null", config)
         assertEquals("gen-lang-client-0732240611", config.projectId)
-        assertEquals("445159597263-up7cnu2io7jpj27jhgvotl2pg8emkrjg.apps.googleusercontent.com", config.oAuthClientId)
+        assertEquals("82787875875-b0o013ddqhnoj0m43g3gbnfgq0vputap.apps.googleusercontent.com", config.oAuthClientId)
         assertFalse("Web Client ID should not contain placeholder", config.oAuthClientId.contains("placeholder"))
     }
 

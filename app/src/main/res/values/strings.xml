@@ -17,7 +17,6 @@
     <string name="search_hint">Search temple or city</string>
     <string name="center_india">Center on India</string>
     <string name="my_location">My location</string>
-    <string name="map_layers">Map layers</string>
     <string name="zoom_in">Zoom in</string>
     <string name="zoom_out">Zoom out</string>
     <string name="dropped_pin_title">Dropped Pin</string>
@@ -63,6 +62,50 @@
     <string name="save">Save</string>
     <string name="delete">Delete</string>
     <string name="edit">Edit</string>
+    <string name="open">Open</string>
+    <string name="close">Close</string>
+    <string name="clear">Clear</string>
     <string name="sign_out_confirm_title">Sign Out?</string>
     <string name="sign_out_confirm_msg">Local data remains on device.</string>
+
+    <!-- OpenStreetMap & Search Strings -->
+    <string name="search_places_hint">Search places…</string>
+    <string name="search_this_area">Search this area</string>
+    <string name="searching_area">Searching…</string>
+    <string name="filter_hindu_all">Hindu / All</string>
+    <string name="filter_visited">Visited</string>
+    <string name="no_places_found">No places found</string>
+    <string name="no_places_hint">Try a different name or location</string>
+    <string name="offline_saved_only">You\'re offline, showing saved places only</string>
+    <string name="offline_limited_results">Offline: showing cached results</string>
+    <string name="section_saved">Saved</string>
+    <string name="section_temples">Temples</string>
+    <string name="section_more_places">More places</string>
+    <string name="selected_location">Selected Location</string>
+    <string name="added_to_wishlist">Added to wishlist</string>
+    <string name="pin_mode_label">Pin mode</string>
+    <string name="nudge_up">Nudge up</string>
+    <string name="nudge_down">Nudge down</string>
+    <string name="nudge_left">Nudge left</string>
+    <string name="nudge_right">Nudge right</string>
+    <string name="location_unavailable">Location unavailable</string>
+    <string name="location_permission_required">Location permission required</string>
+    <string name="map_source_attribution">Map tiles &amp; data: OpenStreetMap</string>
+    <string name="search_nearby_temples">Search temples in this area</string>
+    <string name="zoom_in_to_search">Zoom in closer to search this area</string>
+    <string name="no_area_temples_found">No places of worship found in this area</string>
+    <string name="suggested_places">Suggested places</string>
+    <string name="searching_openstreetmap">Searching OpenStreetMap…</string>
+
+    <!-- Google Drive & Visit Actions -->
+    <string name="drive_backup_title">Back up to Google Drive</string>
+    <string name="drive_restore_title">Restore from Google Drive</string>
+    <string name="drive_syncing">Syncing with Google Drive…</string>
+    <string name="drive_authorize_needed">Tap to authorize Google Drive backup</string>
+    <string name="drive_restored_success">Restored %1$d visits from Google Drive</string>
+    <string name="drive_no_backup_found">No backup file found in Google Drive yet</string>
+    <string name="show_on_map">Show on Map</string>
+    <string name="remove_from_trip">No trip (Unassigned)</string>
+    <string name="mark_visited">Mark as Visited</string>
+    <string name="mark_wishlist">Move to Wishlist</string>
 </resources>

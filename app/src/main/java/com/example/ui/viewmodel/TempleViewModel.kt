@@ -1,7 +1,15 @@
 package com.example.ui.viewmodel
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.ExifInterface
 import android.net.Uri
+import android.provider.MediaStore
+import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -12,32 +20,34 @@ import com.example.data.model.PlaceEntity
 import com.example.data.model.TripEntity
 import com.example.data.model.VisitEntity
 import com.example.data.model.VisitState
-import com.example.data.repository.TempleRepository
 import com.example.data.network.ConnectivityObserver
+import com.example.data.network.NetworkResult
+import com.example.data.places.DiscoveredPlace
+import com.example.data.places.SearchRepository
+import com.example.data.places.UnifiedSearchResult
+import com.example.data.repository.TempleRepository
+import com.example.sync.DriveOperationResult
 import com.example.sync.DriveSyncManager
 import com.example.sync.SyncState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import org.json.JSONArray
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
-import java.util.UUID
-
-import com.example.data.places.SearchRepository
-import com.example.data.places.UnifiedSearchResult
-import com.example.data.network.NetworkResult
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.distinctUntilChanged
-import com.example.data.places.DiscoveredPlace
+import java.text.SimpleDateFormat
+import java.util.Locale
+import kotlin.math.abs
 
 enum class ThemeMode {
     SYSTEM,
@@ -50,6 +60,14 @@ data class BackupPreview(
     val photosCount: Int,
     val placesCount: Int,
     val jsonString: String
+)
+
+data class MapCameraTarget(
+    val id: Long = System.currentTimeMillis(),
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Float = 15.5f,
+    val placeName: String? = null
 )
 
 class TempleViewModel(
@@ -69,6 +87,18 @@ class TempleViewModel(
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()
 
+    private val _quickSuggestions = MutableStateFlow<List<UnifiedSearchResult>>(emptyList())
+    val quickSuggestions: StateFlow<List<UnifiedSearchResult>> = _quickSuggestions.asStateFlow()
+
+    private val _createSearchQuery = MutableStateFlow("")
+    val createSearchQuery: StateFlow<String> = _createSearchQuery.asStateFlow()
+
+    private val _createSearchResults = MutableStateFlow<NetworkResult<List<UnifiedSearchResult>>>(NetworkResult.Empty)
+    val createSearchResults: StateFlow<NetworkResult<List<UnifiedSearchResult>>> = _createSearchResults.asStateFlow()
+
+    private val _isCreateSearching = MutableStateFlow(false)
+    val isCreateSearching: StateFlow<Boolean> = _isCreateSearching.asStateFlow()
+
     private val _mapCenter = MutableStateFlow<Pair<Double, Double>?>(null)
 
     private val _discoveredPlaces = MutableStateFlow<List<DiscoveredPlace>>(emptyList())
@@ -80,8 +110,33 @@ class TempleViewModel(
     private val _isDiscovering = MutableStateFlow(false)
     val isDiscovering: StateFlow<Boolean> = _isDiscovering.asStateFlow()
 
-    private val _discoveryResult = MutableStateFlow<NetworkResult<Unit>>(NetworkResult.Empty)
-    val discoveryResult: StateFlow<NetworkResult<Unit>> = _discoveryResult.asStateFlow()
+    private val _discoveryResult = MutableStateFlow<NetworkResult<Int>>(NetworkResult.Empty)
+    val discoveryResult: StateFlow<NetworkResult<Int>> = _discoveryResult.asStateFlow()
+
+    private val _pendingCameraTarget = MutableStateFlow<MapCameraTarget?>(null)
+    val pendingCameraTarget: StateFlow<MapCameraTarget?> = _pendingCameraTarget.asStateFlow()
+
+    private val _selectedTripIdFilter = MutableStateFlow<String?>(null)
+    val selectedTripIdFilter: StateFlow<String?> = _selectedTripIdFilter.asStateFlow()
+
+    private var lastQuickSuggestionsKey: String? = null
+
+    fun focusOnPlace(lat: Double, lon: Double, zoom: Float = 15.5f, placeName: String? = null) {
+        _pendingCameraTarget.value = MapCameraTarget(
+            latitude = lat,
+            longitude = lon,
+            zoom = zoom,
+            placeName = placeName
+        )
+    }
+
+    fun clearPendingCameraTarget() {
+        _pendingCameraTarget.value = null
+    }
+
+    fun selectTripFilter(tripId: String?) {
+        _selectedTripIdFilter.value = if (_selectedTripIdFilter.value == tripId) null else tripId
+    }
 
     fun setReligionFilter(filter: String?) {
         _religionFilter.value = filter
@@ -91,16 +146,14 @@ class TempleViewModel(
         viewModelScope.launch {
             _isDiscovering.value = true
             val result = searchRepository.searchOverpass(south, west, north, east)
-            if (result is NetworkResult.Success) {
-                _discoveredPlaces.value = result.data
-                _discoveryResult.value = NetworkResult.Success(Unit)
-            } else {
-                _discoveryResult.value = when(result) {
-                    is NetworkResult.Error -> NetworkResult.Error(result.message)
-                    is NetworkResult.Offline -> NetworkResult.Offline
-                    is NetworkResult.Empty -> NetworkResult.Empty
-                    else -> NetworkResult.Empty
+            _discoveryResult.value = when (result) {
+                is NetworkResult.Success -> {
+                    _discoveredPlaces.value = result.data
+                    NetworkResult.Success(result.data.size)
                 }
+                is NetworkResult.Error -> NetworkResult.Error(result.message)
+                is NetworkResult.Offline -> NetworkResult.Offline
+                is NetworkResult.Empty -> NetworkResult.Empty
             }
             _isDiscovering.value = false
         }
@@ -114,11 +167,127 @@ class TempleViewModel(
         _discoveryResult.value = NetworkResult.Empty
     }
 
-    @OptIn(FlowPreview::class)
+    fun loadQuickSuggestions(mapLat: Double? = null, mapLon: Double? = null, force: Boolean = false) {
+        val lat = mapLat ?: _mapCenter.value?.first
+        val lon = mapLon ?: _mapCenter.value?.second
+        val owner = _currentOwnerId.value
+        val key = "${owner}_${lat?.let { "%.2f".format(Locale.US, it) }}_${lon?.let { "%.2f".format(Locale.US, it) }}"
+        if (!force && lastQuickSuggestionsKey == key && _quickSuggestions.value.isNotEmpty()) {
+            return
+        }
+        viewModelScope.launch {
+            lastQuickSuggestionsKey = key
+            _quickSuggestions.value = searchRepository.getQuickSuggestions(
+                mapLat = lat,
+                mapLon = lon,
+                ownerId = owner
+            )
+        }
+    }
+
     fun updateSearchQuery(query: String, mapLat: Double? = null, mapLon: Double? = null) {
         _searchQuery.value = query
         if (mapLat != null && mapLon != null) {
             _mapCenter.value = mapLat to mapLon
+        }
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _searchResults.value = NetworkResult.Empty
+            _isSearching.value = false
+            return
+        }
+        _isSearching.value = true
+        viewModelScope.launch {
+            val center = _mapCenter.value
+            val instant = searchRepository.searchLocalImmediate(
+                query = trimmed,
+                mapLat = center?.first,
+                mapLon = center?.second,
+                ownerId = _currentOwnerId.value,
+                discoveredPlaces = _discoveredPlaces.value
+            )
+            if (_searchQuery.value.trim() == trimmed && instant.isNotEmpty()) {
+                _searchResults.value = NetworkResult.Success(instant)
+            }
+        }
+    }
+
+    fun triggerSearchNow(query: String, mapLat: Double? = null, mapLon: Double? = null) {
+        _searchQuery.value = query
+        if (mapLat != null && mapLon != null) {
+            _mapCenter.value = mapLat to mapLon
+        }
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _searchResults.value = NetworkResult.Empty
+            _isSearching.value = false
+            return
+        }
+        viewModelScope.launch {
+            _isSearching.value = true
+            val center = _mapCenter.value
+            val result = searchRepository.search(
+                query = trimmed,
+                mapLat = center?.first,
+                mapLon = center?.second,
+                isOnline = connectivityObserver.isOnline.value,
+                ownerId = _currentOwnerId.value,
+                discoveredPlaces = _discoveredPlaces.value
+            )
+            if (_searchQuery.value.trim() == trimmed) {
+                _searchResults.value = result
+                _isSearching.value = false
+            }
+        }
+    }
+
+    fun updateCreateSearchQuery(query: String) {
+        _createSearchQuery.value = query
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _createSearchResults.value = NetworkResult.Empty
+            _isCreateSearching.value = false
+            return
+        }
+        _isCreateSearching.value = true
+        viewModelScope.launch {
+            val center = _mapCenter.value
+            val instant = searchRepository.searchLocalImmediate(
+                query = trimmed,
+                mapLat = center?.first,
+                mapLon = center?.second,
+                ownerId = _currentOwnerId.value,
+                discoveredPlaces = _discoveredPlaces.value
+            )
+            if (_createSearchQuery.value.trim() == trimmed && instant.isNotEmpty()) {
+                _createSearchResults.value = NetworkResult.Success(instant)
+            }
+        }
+    }
+
+    fun triggerCreateSearchNow(query: String) {
+        _createSearchQuery.value = query
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            _createSearchResults.value = NetworkResult.Empty
+            _isCreateSearching.value = false
+            return
+        }
+        viewModelScope.launch {
+            _isCreateSearching.value = true
+            val center = _mapCenter.value
+            val result = searchRepository.search(
+                query = trimmed,
+                mapLat = center?.first,
+                mapLon = center?.second,
+                isOnline = connectivityObserver.isOnline.value,
+                ownerId = _currentOwnerId.value,
+                discoveredPlaces = _discoveredPlaces.value
+            )
+            if (_createSearchQuery.value.trim() == trimmed) {
+                _createSearchResults.value = result
+                _isCreateSearching.value = false
+            }
         }
     }
 
@@ -130,24 +299,54 @@ class TempleViewModel(
         viewModelScope.launch {
             @OptIn(FlowPreview::class)
             _searchQuery
-                .debounce(350)
+                .debounce(220)
                 .distinctUntilChanged()
                 .collectLatest { query ->
-                    if (query.length < 3) {
+                    val trimmed = query.trim()
+                    if (trimmed.length < 2) {
                         _searchResults.value = NetworkResult.Empty
+                        _isSearching.value = false
                         return@collectLatest
                     }
                     _isSearching.value = true
                     val center = _mapCenter.value
                     val result = searchRepository.search(
-                        query = query,
+                        query = trimmed,
                         mapLat = center?.first,
                         mapLon = center?.second,
                         isOnline = connectivityObserver.isOnline.value,
-                        ownerId = _currentOwnerId.value
+                        ownerId = _currentOwnerId.value,
+                        discoveredPlaces = _discoveredPlaces.value
                     )
                     _searchResults.value = result
                     _isSearching.value = false
+                }
+        }
+
+        viewModelScope.launch {
+            @OptIn(FlowPreview::class)
+            _createSearchQuery
+                .debounce(220)
+                .distinctUntilChanged()
+                .collectLatest { query ->
+                    val trimmed = query.trim()
+                    if (trimmed.length < 2) {
+                        _createSearchResults.value = NetworkResult.Empty
+                        _isCreateSearching.value = false
+                        return@collectLatest
+                    }
+                    _isCreateSearching.value = true
+                    val center = _mapCenter.value
+                    val result = searchRepository.search(
+                        query = trimmed,
+                        mapLat = center?.first,
+                        mapLon = center?.second,
+                        isOnline = connectivityObserver.isOnline.value,
+                        ownerId = _currentOwnerId.value,
+                        discoveredPlaces = _discoveredPlaces.value
+                    )
+                    _createSearchResults.value = result
+                    _isCreateSearching.value = false
                 }
         }
     }
@@ -156,17 +355,21 @@ class TempleViewModel(
 
     private val prefs = context.getSharedPreferences("temple_app_prefs", Context.MODE_PRIVATE)
 
-    private val _currentOwnerId = MutableStateFlow<String>("")
+    private val _currentOwnerId = MutableStateFlow("")
     val currentOwnerId: StateFlow<String> = _currentOwnerId.asStateFlow()
 
     fun setOwnerId(ownerId: String) {
-        _currentOwnerId.value = ownerId
+        if (_currentOwnerId.value != ownerId) {
+            _currentOwnerId.value = ownerId
+            _selectedTripIdFilter.value = null
+            lastQuickSuggestionsKey = null
+        }
     }
 
     private val _themeMode = MutableStateFlow(
         try {
             ThemeMode.valueOf(prefs.getString("theme_mode", ThemeMode.DARK.name) ?: ThemeMode.DARK.name)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ThemeMode.DARK
         }
     )
@@ -187,6 +390,9 @@ class TempleViewModel(
     val zoomLevel: StateFlow<Float> = _zoomLevel.asStateFlow()
 
     fun saveMapState(lat: Double, lon: Double, zoom: Float) {
+        if (abs(_mapLat.value - lat) < 1e-5 && abs(_mapLon.value - lon) < 1e-5 && abs(_zoomLevel.value - zoom) < 1e-3) {
+            return
+        }
         _mapLat.value = lat
         _mapLon.value = lon
         _zoomLevel.value = zoom
@@ -195,16 +401,6 @@ class TempleViewModel(
             .putFloat("map_lon", lon.toFloat())
             .putFloat("map_zoom", zoom)
             .apply()
-    }
-
-    private val _defaultMapLayer = MutableStateFlow(
-        prefs.getString("default_map_layer", "SATELLITE") ?: "SATELLITE"
-    )
-    val defaultMapLayer: StateFlow<String> = _defaultMapLayer.asStateFlow()
-
-    fun setDefaultMapLayer(layer: String) {
-        _defaultMapLayer.value = layer
-        prefs.edit().putString("default_map_layer", layer).apply()
     }
 
     val allCategories: StateFlow<List<CategoryEntity>> = repository.allCategories
@@ -268,11 +464,7 @@ class TempleViewModel(
     private val _isSeeding = MutableStateFlow(false)
     val isSeeding: StateFlow<Boolean> = _isSeeding.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            repository.ensureDefaultCategories()
-        }
-    }
+    fun getLastSyncTimeString(): String = driveSyncManager.getLastSyncTimeString()
 
     fun syncWithDriveOnLaunch(userEmail: String?) {
         viewModelScope.launch {
@@ -284,6 +476,41 @@ class TempleViewModel(
         viewModelScope.launch {
             driveSyncManager.performSync(userEmail, isAppLaunch = false, ownerId = _currentOwnerId.value)
         }
+    }
+
+    fun backupToGoogleDrive(
+        activity: Activity,
+        userEmail: String?,
+        preAuthorizedToken: String? = null,
+        onResult: (DriveOperationResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = driveSyncManager.backupToGoogleDrive(
+                activity = activity,
+                userEmail = userEmail,
+                ownerId = _currentOwnerId.value,
+                preAuthorizedToken = preAuthorizedToken
+            )
+            onResult(result)
+        }
+    }
+
+    fun restoreFromGoogleDrive(
+        activity: Activity,
+        preAuthorizedToken: String? = null,
+        onResult: (DriveOperationResult) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = driveSyncManager.restoreFromGoogleDrive(
+                activity = activity,
+                preAuthorizedToken = preAuthorizedToken
+            )
+            onResult(result)
+        }
+    }
+
+    fun extractDriveTokenFromIntent(activity: Activity, data: Intent?): String? {
+        return driveSyncManager.extractAccessTokenFromIntent(activity, data)
     }
 
     fun selectCategory(categoryId: String?) {
@@ -331,33 +558,35 @@ class TempleViewModel(
         nearbyFood: String,
         notes: String,
         isWishlist: Boolean,
-        userEmail: String? = null
+        userEmail: String? = null,
+        photoUris: List<Uri> = emptyList()
     ) {
         viewModelScope.launch {
             val owner = _currentOwnerId.value
-            val place = repository.getOrCreatePlace(
+            val mediaEntities = withContext(Dispatchers.IO) {
+                photoUris.map { uri ->
+                    buildMediaLinkFromUri(visitId = "", uri = uri, defaultDate = startDate, ownerId = owner)
+                }
+            }
+
+            repository.addFullVisitWithMedia(
                 ownerId = owner,
                 name = name,
                 latitude = latitude,
                 longitude = longitude,
-                source = "manual"
-            )
-
-            val visit = VisitEntity(
-                placeId = place.id,
                 startDate = startDate,
                 endDate = endDate,
-                notes = notes,
                 categoryIds = categoryIds,
-                state = if (isWishlist) VisitState.WISHLIST else VisitState.VISITED,
-                deity = deity.ifBlank { null },
-                architecture = architecture.ifBlank { null },
-                prayers = prayers.ifBlank { null },
-                nearbyFood = nearbyFood.ifBlank { null },
-                ownerId = owner
+                deity = deity,
+                architecture = architecture,
+                prayers = prayers,
+                nearbyFood = nearbyFood,
+                notes = notes,
+                isWishlist = isWishlist,
+                mediaLinks = mediaEntities
             )
-            repository.addVisit(visit)
 
+            lastQuickSuggestionsKey = null
             driveSyncManager.performSync(userEmail, isAppLaunch = false, ownerId = owner)
         }
     }
@@ -365,10 +594,93 @@ class TempleViewModel(
     fun deleteVisit(visitId: String) {
         viewModelScope.launch {
             repository.deleteVisit(visitId)
+            lastQuickSuggestionsKey = null
         }
     }
 
     fun getMediaLinksForVisit(visitId: String) = repository.getMediaLinksForVisit(visitId)
+
+    fun linkGalleryMediaUris(visitId: String, uris: List<Uri>, fallbackDate: Long? = null, onComplete: ((Int) -> Unit)? = null) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val owner = _currentOwnerId.value
+            val links = withContext(Dispatchers.IO) {
+                uris.map { uri ->
+                    buildMediaLinkFromUri(
+                        visitId = visitId,
+                        uri = uri,
+                        defaultDate = fallbackDate ?: System.currentTimeMillis(),
+                        ownerId = owner
+                    )
+                }
+            }
+            repository.insertMediaLinks(links)
+            onComplete?.invoke(links.size)
+        }
+    }
+
+    private fun buildMediaLinkFromUri(
+        visitId: String,
+        uri: Uri,
+        defaultDate: Long,
+        ownerId: String
+    ): MediaLinkEntity {
+        try {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {}
+
+        var detectedDate: Long? = null
+        var hasGps = false
+        var detectedLat: Double? = null
+        var detectedLng: Double? = null
+
+        val hasLocationPermission = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.ACCESS_MEDIA_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        try {
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                val exifInterface = ExifInterface(inputStream)
+                val dateStr = exifInterface.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                if (dateStr != null) {
+                    try {
+                        detectedDate = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.getDefault()).parse(dateStr)?.time
+                    } catch (_: Exception) {}
+                }
+                val latLong = FloatArray(2)
+                if (exifInterface.getLatLong(latLong)) {
+                    hasGps = true
+                    detectedLat = latLong[0].toDouble()
+                    detectedLng = latLong[1].toDouble()
+                }
+            }
+
+            if (!hasGps && hasLocationPermission && uri.scheme == "content" && uri.authority?.contains("media") == true) {
+                context.contentResolver.openInputStream(MediaStore.setRequireOriginal(uri))?.use { inputStream ->
+                    val exifInterface = ExifInterface(inputStream)
+                    val latLong = FloatArray(2)
+                    if (exifInterface.getLatLong(latLong)) {
+                        hasGps = true
+                        detectedLat = latLong[0].toDouble()
+                        detectedLng = latLong[1].toDouble()
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "EXIF read warning: ${e.message}")
+        }
+
+        return MediaLinkEntity(
+            visitId = visitId,
+            type = MediaLinkType.GALLERY,
+            externalId = uri.toString(),
+            dateTaken = detectedDate ?: defaultDate,
+            hasGps = hasGps,
+            latitude = detectedLat,
+            longitude = detectedLng,
+            ownerId = ownerId
+        )
+    }
 
     fun linkGalleryMedia(
         visitId: String,
@@ -441,241 +753,101 @@ class TempleViewModel(
         }
     }
 
-    // Export complete data for current owner to standard versioned JSON backup
-    fun exportBackupJson(): String {
-        val root = JSONObject()
-        root.put("version", 2)
-        root.put("appName", "Temple Map")
-        root.put("ownerId", _currentOwnerId.value)
-        root.put("exportedAt", System.currentTimeMillis())
-
-        val placesArray = JSONArray()
-        allPlaces.value.forEach { p ->
-            val obj = JSONObject()
-            obj.put("id", p.id)
-            obj.put("name", p.name)
-            obj.put("latitude", p.latitude)
-            obj.put("longitude", p.longitude)
-            obj.put("source", p.source)
-            placesArray.put(obj)
+    fun deleteTrip(tripId: String) {
+        viewModelScope.launch {
+            if (_selectedTripIdFilter.value == tripId) {
+                _selectedTripIdFilter.value = null
+            }
+            allVisits.value.filter { it.tripId == tripId }.forEach { visit ->
+                repository.updateVisit(visit.copy(tripId = null))
+            }
+            repository.deleteTrip(tripId)
         }
-        root.put("places", placesArray)
-
-        val visitsArray = JSONArray()
-        allVisits.value.forEach { v ->
-            val obj = JSONObject()
-            obj.put("id", v.id)
-            obj.put("placeId", v.placeId)
-            obj.put("startDate", v.startDate)
-            if (v.endDate != null) obj.put("endDate", v.endDate)
-            obj.put("notes", v.notes ?: "")
-            obj.put("categoryIds", JSONArray(v.categoryIds))
-            if (v.tripId != null) obj.put("tripId", v.tripId)
-            obj.put("state", v.state.name)
-            if (v.deity != null) obj.put("deity", v.deity)
-            if (v.architecture != null) obj.put("architecture", v.architecture)
-            if (v.prayers != null) obj.put("prayers", v.prayers)
-            if (v.nearbyFood != null) obj.put("nearbyFood", v.nearbyFood)
-            visitsArray.put(obj)
-        }
-        root.put("visits", visitsArray)
-
-        val categoriesArray = JSONArray()
-        allCategories.value.forEach { c ->
-            val obj = JSONObject()
-            obj.put("id", c.id)
-            obj.put("name", c.name)
-            obj.put("iconName", c.iconName)
-            obj.put("isDefault", c.isDefault)
-            obj.put("colorHex", c.colorHex)
-            categoriesArray.put(obj)
-        }
-        root.put("categories", categoriesArray)
-
-        val tripsArray = JSONArray()
-        allTrips.value.forEach { t ->
-            val obj = JSONObject()
-            obj.put("id", t.id)
-            obj.put("name", t.name)
-            obj.put("startDate", t.startDate)
-            if (t.endDate != null) obj.put("endDate", t.endDate)
-            if (t.notes != null) obj.put("notes", t.notes)
-            tripsArray.put(obj)
-        }
-        root.put("trips", tripsArray)
-
-        val mediaArray = JSONArray()
-        allMediaLinks.value.forEach { m ->
-            val obj = JSONObject()
-            obj.put("id", m.id)
-            obj.put("visitId", m.visitId)
-            obj.put("type", m.type.name)
-            obj.put("externalId", m.externalId)
-            obj.put("dateTaken", m.dateTaken)
-            obj.put("hasGps", m.hasGps)
-            if (m.latitude != null) obj.put("latitude", m.latitude)
-            if (m.longitude != null) obj.put("longitude", m.longitude)
-            mediaArray.put(obj)
-        }
-        root.put("mediaLinks", mediaArray)
-
-        return root.toString(2)
     }
 
-    // Storage Access Framework: Export backup to document Uri
+    fun exportBackupJson(): String {
+        return TempleRepository.serializeBackupPayload(
+            ownerId = _currentOwnerId.value,
+            places = allPlaces.value,
+            visits = allVisits.value,
+            categories = allCategories.value,
+            trips = allTrips.value,
+            mediaLinks = allMediaLinks.value
+        )
+    }
+
+    // Storage Access Framework: Export backup to document Uri off main thread
     fun exportBackupToUri(context: Context, uri: Uri, onResult: (Result<Unit>) -> Unit) {
         viewModelScope.launch {
             try {
-                val jsonString = exportBackupJson()
-                context.contentResolver.openOutputStream(uri)?.use { os ->
-                    os.write(jsonString.toByteArray(Charsets.UTF_8))
-                } ?: throw IOException("Could not open destination storage document.")
-                onResult(Result.success(Unit))
+                val jsonString = withContext(Dispatchers.IO) {
+                    val dbJson = repository.exportBackupJson(_currentOwnerId.value)
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(dbJson.toByteArray(Charsets.UTF_8))
+                    } ?: throw IOException("Could not open destination storage document.")
+                    dbJson
+                }
+                if (jsonString.isNotBlank()) {
+                    onResult(Result.success(Unit))
+                }
             } catch (e: Exception) {
                 onResult(Result.failure(e))
             }
         }
     }
 
-    // Storage Access Framework: Inspect & validate document Uri to preview contents
-    fun parseBackupPreviewFromUri(context: Context, uri: Uri): Result<BackupPreview> {
+    fun parseBackupPreviewFromJson(jsonString: String): Result<BackupPreview> {
         return try {
-            val jsonString = context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                inputStream.bufferedReader(Charsets.UTF_8).readText()
-            } ?: throw IOException("Could not read backup file from device.")
-
             val root = JSONObject(jsonString)
             val visits = root.optJSONArray("visits")
             val places = root.optJSONArray("places")
             if (visits == null && places == null) {
                 return Result.failure(IllegalArgumentException("File does not contain valid temple diary records."))
             }
-
             val visitsCount = visits?.length() ?: 0
             val placesCount = places?.length() ?: 0
             val mediaCount = (root.optJSONArray("mediaLinks") ?: root.optJSONArray("media_links"))?.length() ?: 0
-
             Result.success(BackupPreview(visitsCount, mediaCount, placesCount, jsonString))
         } catch (e: Exception) {
             Result.failure(IllegalArgumentException("Invalid backup file: ${e.message ?: "Not valid JSON"}"))
         }
     }
 
-    // Import from validated backup preview
+    // Storage Access Framework: Inspect & validate document Uri asynchronously off main thread
+    fun loadBackupPreviewFromUri(context: Context, uri: Uri, onResult: (Result<BackupPreview>) -> Unit) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val jsonString = context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                        inputStream.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: throw IOException("Could not read backup file from device.")
+                    parseBackupPreviewFromJson(jsonString)
+                } catch (e: Exception) {
+                    Result.failure(IllegalArgumentException("Invalid backup file: ${e.message ?: "Not valid JSON"}"))
+                }
+            }
+            onResult(res)
+        }
+    }
+
+    // Transactional import with proper placeId, categoryId, tripId, and visitId remapping
     fun importFromPreview(preview: BackupPreview, onResult: (Result<Int>) -> Unit) {
         viewModelScope.launch {
             try {
-                val root = JSONObject(preview.jsonString)
-                val owner = _currentOwnerId.value
-                var count = 0
-
-                val placesArray = root.optJSONArray("places")
-                if (placesArray != null) {
-                    for (i in 0 until placesArray.length()) {
-                        val obj = placesArray.getJSONObject(i)
-                        repository.getOrCreatePlace(
-                            ownerId = owner,
-                            name = obj.getString("name"),
-                            latitude = obj.getDouble("latitude"),
-                            longitude = obj.getDouble("longitude"),
-                            source = obj.optString("source", "import")
-                        )
-                    }
+                val importedCount = withContext(Dispatchers.IO) {
+                    repository.importBackupJson(_currentOwnerId.value, preview.jsonString)
                 }
-
-                val categoriesArray = root.optJSONArray("categories")
-                if (categoriesArray != null) {
-                    for (i in 0 until categoriesArray.length()) {
-                        val obj = categoriesArray.getJSONObject(i)
-                        repository.addCategory(
-                            name = obj.getString("name"),
-                            iconName = obj.optString("iconName", "custom"),
-                            colorHex = obj.optString("colorHex", "#D97706")
-                        )
-                    }
-                }
-
-                val tripsArray = root.optJSONArray("trips")
-                if (tripsArray != null) {
-                    for (i in 0 until tripsArray.length()) {
-                        val obj = tripsArray.getJSONObject(i)
-                        repository.addTrip(
-                            ownerId = owner,
-                            name = obj.getString("name"),
-                            startDate = obj.getLong("startDate"),
-                            endDate = if (obj.has("endDate")) obj.getLong("endDate") else null,
-                            notes = obj.optString("notes", null)
-                        )
-                    }
-                }
-
-                val visitsArray = root.optJSONArray("visits")
-                if (visitsArray != null) {
-                    for (i in 0 until visitsArray.length()) {
-                        val obj = visitsArray.getJSONObject(i)
-                        val catIdsList = mutableListOf<String>()
-                        val catArr = obj.optJSONArray("categoryIds")
-                        if (catArr != null) {
-                            for (j in 0 until catArr.length()) {
-                                catIdsList.add(catArr.getString(j))
-                            }
-                        }
-                        val visit = VisitEntity(
-                            id = obj.optString("id", UUID.randomUUID().toString()),
-                            placeId = obj.getString("placeId"),
-                            startDate = obj.getLong("startDate"),
-                            endDate = if (obj.has("endDate")) obj.getLong("endDate") else null,
-                            notes = obj.optString("notes", null),
-                            categoryIds = catIdsList,
-                            tripId = obj.optString("tripId", null),
-                            state = try {
-                                VisitState.valueOf(obj.optString("state", "VISITED"))
-                            } catch (e: Exception) {
-                                VisitState.VISITED
-                            },
-                            deity = if (obj.has("deity") && !obj.isNull("deity")) obj.getString("deity") else null,
-                            architecture = if (obj.has("architecture") && !obj.isNull("architecture")) obj.getString("architecture") else null,
-                            prayers = if (obj.has("prayers") && !obj.isNull("prayers")) obj.getString("prayers") else null,
-                            nearbyFood = if (obj.has("nearbyFood") && !obj.isNull("nearbyFood")) obj.getString("nearbyFood") else null,
-                            ownerId = owner
-                        )
-                        repository.addVisit(visit)
-                        count++
-                    }
-                }
-
-                val mediaArray = root.optJSONArray("mediaLinks") ?: root.optJSONArray("media_links")
-                if (mediaArray != null) {
-                    val linksToInsert = mutableListOf<MediaLinkEntity>()
-                    for (i in 0 until mediaArray.length()) {
-                        val obj = mediaArray.getJSONObject(i)
-                        val media = MediaLinkEntity(
-                            id = obj.optString("id", UUID.randomUUID().toString()),
-                            visitId = obj.getString("visitId"),
-                            type = try {
-                                MediaLinkType.valueOf(obj.optString("type", "GALLERY"))
-                            } catch (e: Exception) {
-                                MediaLinkType.GALLERY
-                            },
-                            externalId = obj.getString("externalId"),
-                            dateTaken = obj.optLong("dateTaken", System.currentTimeMillis()),
-                            hasGps = obj.optBoolean("hasGps", false),
-                            latitude = if (obj.has("latitude")) obj.getDouble("latitude") else null,
-                            longitude = if (obj.has("longitude")) obj.getDouble("longitude") else null,
-                            ownerId = owner
-                        )
-                        linksToInsert.add(media)
-                    }
-                    if (linksToInsert.isNotEmpty()) {
-                        repository.insertMediaLinks(linksToInsert)
-                    }
-                }
-
-                onResult(Result.success(count))
+                lastQuickSuggestionsKey = null
+                onResult(Result.success(importedCount))
             } catch (e: Exception) {
+                Log.e(TAG, "Backup import error: ${e.message}", e)
                 onResult(Result.failure(e))
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "TempleViewModel"
     }
 
     class Factory(

@@ -1,27 +1,40 @@
 package com.example.sync
 
+import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.IntentSender
 import android.content.SharedPreferences
 import android.util.Log
-import com.example.data.model.CategoryEntity
-import com.example.data.model.MediaLinkEntity
-import com.example.data.model.PlaceEntity
-import com.example.data.model.TripEntity
-import com.example.data.model.VisitEntity
-import com.example.data.repository.TempleRepository
 import com.example.data.network.NetworkResult
+import com.example.data.repository.TempleRepository
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.Scope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 sealed interface SyncState {
     data object Idle : SyncState
@@ -31,12 +44,30 @@ sealed interface SyncState {
     data class Error(val error: String) : SyncState
 }
 
+sealed interface DriveOperationResult {
+    data class Success(val message: String, val timestamp: Long) : DriveOperationResult
+    data class RestoreReady(
+        val jsonString: String,
+        val visitsCount: Int,
+        val placesCount: Int,
+        val photosCount: Int
+    ) : DriveOperationResult
+    data class NeedsResolution(val intentSender: IntentSender) : DriveOperationResult
+    data class Error(val message: String) : DriveOperationResult
+}
+
 class DriveSyncManager(
     private val context: Context,
     private val repository: TempleRepository
 ) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("temple_map_drive_sync_prefs", Context.MODE_PRIVATE)
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .build()
 
     private val _syncState = MutableStateFlow<SyncState>(SyncState.Idle)
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
@@ -52,36 +83,37 @@ class DriveSyncManager(
 
     suspend fun syncOnceOnAppLaunch(userEmail: String?, ownerId: String = ""): NetworkResult<Unit> {
         if (hasSyncedThisSession) {
-            Log.d(TAG, "Already backed up during this app session, skipping duplicate run.")
             return NetworkResult.Success(Unit)
         }
         return performSync(userEmail = userEmail, isAppLaunch = true, ownerId = ownerId)
     }
 
-    suspend fun performSync(userEmail: String?, isAppLaunch: Boolean = false, ownerId: String = ""): NetworkResult<Unit> = withContext(Dispatchers.IO) {
+    suspend fun performSync(
+        userEmail: String?,
+        isAppLaunch: Boolean = false,
+        ownerId: String = ""
+    ): NetworkResult<Unit> = withContext(Dispatchers.IO) {
         _syncState.value = SyncState.Syncing
         try {
-            // 1. Gather all local Room records for owner including media links and trips
             val places = repository.getAllPlaces(ownerId).first()
             val visits = repository.getAllVisits(ownerId).first()
             val categories = repository.allCategories.first()
             val trips = repository.getAllTrips(ownerId).first()
             val mediaLinks = repository.getAllMediaLinks(ownerId).first()
 
-            val jsonPayload = serializeBackup(
-                userEmail = userEmail ?: "unknown",
+            val jsonPayload = TempleRepository.serializeBackupPayload(
+                ownerId = ownerId,
                 places = places,
                 visits = visits,
                 categories = categories,
                 trips = trips,
-                mediaLinks = mediaLinks
+                mediaLinks = mediaLinks,
+                userEmail = userEmail
             )
 
-            // 2. Save snapshot locally to private app storage for cache/offline recovery
-            val syncFile = File(context.filesDir, "travel_diary_autosave.json")
-            syncFile.writeText(jsonPayload)
+            val syncFile = File(context.filesDir, LOCAL_AUTOSAVE_FILENAME)
+            syncFile.writeText(jsonPayload, Charsets.UTF_8)
 
-            // 3. Mark last backup timestamp
             val now = System.currentTimeMillis()
             prefs.edit()
                 .putLong(KEY_LAST_SYNC, now)
@@ -95,9 +127,8 @@ class DriveSyncManager(
                 "Local backup saved (${visits.size} visits, ${mediaLinks.size} photos)"
             }
             _syncState.value = SyncState.Success(successMsg, now)
-            Log.i(TAG, "Backup sync succeeded: $successMsg")
             NetworkResult.Success(Unit)
-        } catch (e: java.io.IOException) {
+        } catch (e: IOException) {
             Log.e(TAG, "Backup sync IO error", e)
             _syncState.value = SyncState.Offline("Working offline with local Room DB")
             NetworkResult.Offline
@@ -108,95 +139,268 @@ class DriveSyncManager(
         }
     }
 
-    private fun serializeBackup(
-        userEmail: String,
-        places: List<PlaceEntity>,
-        visits: List<VisitEntity>,
-        categories: List<CategoryEntity>,
-        trips: List<TripEntity>,
-        mediaLinks: List<MediaLinkEntity>
-    ): String {
-        val root = JSONObject()
-        root.put("version", 1)
-        root.put("app", "Travel Temple Map")
-        root.put("userEmail", userEmail)
-        root.put("timestamp", System.currentTimeMillis())
+    suspend fun authorizeDrive(activity: Activity): AuthorizationResult {
+        val request = AuthorizationRequest.Builder()
+            .setRequestedScopes(
+                listOf(
+                    Scope(SCOPE_DRIVE_APPDATA),
+                    Scope(SCOPE_DRIVE_FILE)
+                )
+            )
+            .build()
 
-        val placesArr = JSONArray()
-        places.forEach { p ->
-            val obj = JSONObject()
-            obj.put("id", p.id)
-            obj.put("name", p.name)
-            obj.put("latitude", p.latitude)
-            obj.put("longitude", p.longitude)
-            obj.put("source", p.source)
-            placesArr.put(obj)
+        return suspendCancellableCoroutine { cont ->
+            Identity.getAuthorizationClient(activity)
+                .authorize(request)
+                .addOnSuccessListener { result ->
+                    if (cont.isActive) cont.resume(result)
+                }
+                .addOnFailureListener { exception ->
+                    if (cont.isActive) cont.resumeWithException(exception)
+                }
         }
-        root.put("places", placesArr)
+    }
 
-        val visitsArr = JSONArray()
-        visits.forEach { v ->
-            val obj = JSONObject()
-            obj.put("id", v.id)
-            obj.put("placeId", v.placeId)
-            obj.put("startDate", v.startDate)
-            v.endDate?.let { obj.put("endDate", it) }
-            obj.put("notes", v.notes ?: "")
-            obj.put("categoryIds", JSONArray(v.categoryIds))
-            if (v.tripId != null) obj.put("tripId", v.tripId)
-            obj.put("state", v.state.name)
-            obj.put("deity", v.deity ?: "")
-            obj.put("architecture", v.architecture ?: "")
-            obj.put("prayers", v.prayers ?: "")
-            visitsArr.put(obj)
+    fun extractAccessTokenFromIntent(activity: Activity, data: Intent?): String? {
+        if (data == null) return null
+        return try {
+            Identity.getAuthorizationClient(activity)
+                .getAuthorizationResultFromIntent(data)
+                .accessToken
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to extract Drive token from resolution intent: ${e.message}", e)
+            null
         }
-        root.put("visits", visitsArr)
+    }
 
-        val categoriesArr = JSONArray()
-        categories.forEach { c ->
-            val obj = JSONObject()
-            obj.put("id", c.id)
-            obj.put("name", c.name)
-            obj.put("iconName", c.iconName)
-            obj.put("isDefault", c.isDefault)
-            obj.put("colorHex", c.colorHex)
-            categoriesArr.put(obj)
+    suspend fun backupToGoogleDrive(
+        activity: Activity,
+        userEmail: String?,
+        ownerId: String,
+        preAuthorizedToken: String? = null
+    ): DriveOperationResult = withContext(Dispatchers.IO) {
+        _syncState.value = SyncState.Syncing
+        try {
+            val accessToken = preAuthorizedToken ?: run {
+                val authResult = authorizeDrive(activity)
+                if (authResult.hasResolution()) {
+                    val pendingIntent = authResult.pendingIntent
+                    if (pendingIntent != null) {
+                        _syncState.value = SyncState.Idle
+                        return@withContext DriveOperationResult.NeedsResolution(pendingIntent.intentSender)
+                    }
+                }
+                authResult.accessToken
+            }
+
+            if (accessToken.isNullOrBlank()) {
+                val err = "Google Drive authorization did not return an access token."
+                _syncState.value = SyncState.Error(err)
+                return@withContext DriveOperationResult.Error(err)
+            }
+
+            val places = repository.getAllPlaces(ownerId).first()
+            val visits = repository.getAllVisits(ownerId).first()
+            val categories = repository.allCategories.first()
+            val trips = repository.getAllTrips(ownerId).first()
+            val mediaLinks = repository.getAllMediaLinks(ownerId).first()
+
+            val jsonPayload = TempleRepository.serializeBackupPayload(
+                ownerId = ownerId,
+                places = places,
+                visits = visits,
+                categories = categories,
+                trips = trips,
+                mediaLinks = mediaLinks,
+                userEmail = userEmail
+            )
+
+            // Always mirror locally too
+            File(context.filesDir, LOCAL_AUTOSAVE_FILENAME).writeText(jsonPayload, Charsets.UTF_8)
+
+            val existingFileId = findBackupFileId(accessToken)
+            val uploaded = if (existingFileId != null) {
+                updateDriveBackupFile(accessToken, existingFileId, jsonPayload)
+            } else {
+                createDriveBackupFile(accessToken, jsonPayload)
+            }
+
+            if (!uploaded) {
+                val err = "Unable to upload backup to Google Drive. Check connection and try again."
+                _syncState.value = SyncState.Error(err)
+                return@withContext DriveOperationResult.Error(err)
+            }
+
+            val now = System.currentTimeMillis()
+            prefs.edit()
+                .putLong(KEY_LAST_SYNC, now)
+                .putString(KEY_LAST_SYNC_USER, userEmail ?: "")
+                .apply()
+
+            val msg = "Backed up ${visits.size} visits to Google Drive"
+            _syncState.value = SyncState.Success(msg, now)
+            DriveOperationResult.Success(msg, now)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Google Drive backup failed: ${e.message}", e)
+            val msg = e.localizedMessage ?: "Google Drive backup failed"
+            _syncState.value = SyncState.Error(msg)
+            DriveOperationResult.Error(msg)
         }
-        root.put("categories", categoriesArr)
+    }
 
-        val tripsArr = JSONArray()
-        trips.forEach { t ->
-            val obj = JSONObject()
-            obj.put("id", t.id)
-            obj.put("name", t.name)
-            obj.put("startDate", t.startDate)
-            t.endDate?.let { obj.put("endDate", it) }
-            obj.put("notes", t.notes ?: "")
-            tripsArr.put(obj)
+    suspend fun restoreFromGoogleDrive(
+        activity: Activity,
+        preAuthorizedToken: String? = null
+    ): DriveOperationResult = withContext(Dispatchers.IO) {
+        _syncState.value = SyncState.Syncing
+        try {
+            val accessToken = preAuthorizedToken ?: run {
+                val authResult = authorizeDrive(activity)
+                if (authResult.hasResolution()) {
+                    val pendingIntent = authResult.pendingIntent
+                    if (pendingIntent != null) {
+                        _syncState.value = SyncState.Idle
+                        return@withContext DriveOperationResult.NeedsResolution(pendingIntent.intentSender)
+                    }
+                }
+                authResult.accessToken
+            }
+
+            if (accessToken.isNullOrBlank()) {
+                val err = "Google Drive authorization required to restore."
+                _syncState.value = SyncState.Error(err)
+                return@withContext DriveOperationResult.Error(err)
+            }
+
+            val fileId = findBackupFileId(accessToken)
+            if (fileId == null) {
+                _syncState.value = SyncState.Idle
+                return@withContext DriveOperationResult.Error("No backup file found in Google Drive yet")
+            }
+
+            val jsonString = downloadDriveFile(accessToken, fileId)
+            if (jsonString.isNullOrBlank()) {
+                val err = "Unable to read backup file from Google Drive."
+                _syncState.value = SyncState.Error(err)
+                return@withContext DriveOperationResult.Error(err)
+            }
+
+            val root = JSONObject(jsonString)
+            val visitsCount = root.optJSONArray("visits")?.length() ?: 0
+            val placesCount = root.optJSONArray("places")?.length() ?: 0
+            val photosCount = (root.optJSONArray("mediaLinks") ?: root.optJSONArray("media_links"))?.length() ?: 0
+
+            _syncState.value = SyncState.Idle
+            DriveOperationResult.RestoreReady(
+                jsonString = jsonString,
+                visitsCount = visitsCount,
+                placesCount = placesCount,
+                photosCount = photosCount
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Google Drive restore failed: ${e.message}", e)
+            val msg = e.localizedMessage ?: "Google Drive restore failed"
+            _syncState.value = SyncState.Error(msg)
+            DriveOperationResult.Error(msg)
         }
-        root.put("trips", tripsArr)
+    }
 
-        val mediaArr = JSONArray()
-        mediaLinks.forEach { m ->
-            val obj = JSONObject()
-            obj.put("id", m.id)
-            obj.put("visitId", m.visitId)
-            obj.put("type", m.type.name)
-            obj.put("externalId", m.externalId)
-            obj.put("dateTaken", m.dateTaken)
-            obj.put("hasGps", m.hasGps)
-            if (m.latitude != null) obj.put("latitude", m.latitude)
-            if (m.longitude != null) obj.put("longitude", m.longitude)
-            mediaArr.put(obj)
+    private fun findBackupFileId(accessToken: String): String? {
+        val url = "https://www.googleapis.com/drive/v3/files" +
+            "?spaces=appDataFolder" +
+            "&q=name%3D%27$DRIVE_BACKUP_FILENAME%27%20and%20trashed%3Dfalse" +
+            "&fields=files(id,name,modifiedTime)" +
+            "&pageSize=1"
+
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.w(TAG, "Drive list files failed: ${response.code}")
+                return null
+            }
+            val body = response.body?.string() ?: return null
+            val files = JSONObject(body).optJSONArray("files") ?: return null
+            if (files.length() == 0) return null
+            return files.getJSONObject(0).optString("id").takeIf { it.isNotBlank() }
         }
-        root.put("mediaLinks", mediaArr)
+    }
 
-        return root.toString(2)
+    private fun createDriveBackupFile(accessToken: String, jsonPayload: String): Boolean {
+        val metadataJson = JSONObject().apply {
+            put("name", DRIVE_BACKUP_FILENAME)
+            put("parents", JSONArray(listOf("appDataFolder")))
+            put("mimeType", "application/json")
+        }.toString()
+
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val multipartBody = MultipartBody.Builder()
+            .setType(MultipartBody.MIXED)
+            .addPart(metadataJson.toRequestBody(jsonMediaType))
+            .addPart(jsonPayload.toRequestBody(jsonMediaType))
+            .build()
+
+        val request = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id")
+            .header("Authorization", "Bearer $accessToken")
+            .post(multipartBody)
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.e(TAG, "Drive create file failed: ${response.code} ${response.body?.string()}")
+            }
+            return response.isSuccessful
+        }
+    }
+
+    private fun updateDriveBackupFile(accessToken: String, fileId: String, jsonPayload: String): Boolean {
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val request = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=media")
+            .header("Authorization", "Bearer $accessToken")
+            .patch(jsonPayload.toRequestBody(jsonMediaType))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.e(TAG, "Drive update file failed: ${response.code} ${response.body?.string()}")
+            }
+            return response.isSuccessful
+        }
+    }
+
+    private fun downloadDriveFile(accessToken: String, fileId: String): String? {
+        val request = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files/$fileId?alt=media")
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.e(TAG, "Drive download failed: ${response.code}")
+                return null
+            }
+            return response.body?.string()
+        }
     }
 
     companion object {
         private const val TAG = "DriveSyncManager"
         private const val KEY_LAST_SYNC = "key_last_sync_timestamp"
         private const val KEY_LAST_SYNC_USER = "key_last_sync_user"
+        private const val LOCAL_AUTOSAVE_FILENAME = "travel_diary_autosave.json"
+        private const val DRIVE_BACKUP_FILENAME = "temple_map_backup.json"
+        const val SCOPE_DRIVE_APPDATA = "https://www.googleapis.com/auth/drive.appdata"
+        const val SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
     }
 }

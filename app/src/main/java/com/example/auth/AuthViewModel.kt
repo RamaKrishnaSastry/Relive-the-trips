@@ -2,14 +2,14 @@ package com.example.auth
 
 import android.content.Context
 import android.util.Log
-import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import com.example.BuildConfig
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.io.IOException
+import kotlinx.coroutines.launch
 
 class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
 
@@ -21,71 +21,63 @@ class AuthViewModel(private val repository: AuthRepository) : ViewModel() {
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _showConfigHelper = MutableStateFlow(false)
+    val showConfigHelper: StateFlow<Boolean> = _showConfigHelper.asStateFlow()
+
     suspend fun signInWithGoogle(context: Context, serverClientId: String? = null): Result<UserProfile> {
         _isSigningIn.value = true
         _errorMessage.value = null
-        val result = repository.signInWithGoogle(context, serverClientId)
-        result.onFailure { exception ->
-            Log.e(TAG, "Google Sign-In failed with technical error: ${exception.message}", exception)
-            _errorMessage.value = mapToFriendlyMessage(exception)
-        }
-        _isSigningIn.value = false
-        return result
-    }
-
-    private fun mapToFriendlyMessage(exception: Throwable): String {
-        val msg = exception.message.orEmpty()
-        return when {
-            exception is GetCredentialCancellationException || msg.contains("cancel", ignoreCase = true) -> {
-                "Sign-in was cancelled."
+        _showConfigHelper.value = false
+        return try {
+            val result = repository.signInWithGoogle(context, serverClientId)
+            result.onFailure { exception ->
+                Log.e(TAG, "Google Sign-In failed: ${exception.message}", exception)
+                _showConfigHelper.value = SigningCertificateValidator.isConfigurationIssue(exception)
+                _errorMessage.value = SigningCertificateValidator.diagnoseSignInException(context, exception)
             }
-            msg.contains("NoCredentialException", ignoreCase = true) ||
-            msg.contains("16:", ignoreCase = true) ||
-            msg.contains("No credentials available", ignoreCase = true) -> {
-                "No Google account found on this device."
-            }
-            exception is IOException ||
-            msg.contains("network", ignoreCase = true) ||
-            msg.contains("timeout", ignoreCase = true) ||
-            msg.contains("UnknownHost", ignoreCase = true) -> {
-                "No internet connection. Please check your network."
-            }
-            exception is SecurityException ||
-            msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
-            msg.contains("10:", ignoreCase = true) ||
-            msg.contains("UNREGISTERED_ON_API_CONSOLE", ignoreCase = true) ||
-            msg.contains("audience", ignoreCase = true) ||
-            msg.contains("nonce", ignoreCase = true) -> {
-                "Sign-in isn't configured for this app build."
-            }
-            else -> {
-                "Unable to sign in. Please try again."
-            }
+            _isSigningIn.value = false
+            result
+        } catch (e: CancellationException) {
+            _isSigningIn.value = false
+            throw e
         }
     }
 
     fun signInLocally(displayName: String = "Pilgrim Explorer", email: String = "local.user@templemap.app") {
         _isSigningIn.value = true
         _errorMessage.value = null
+        _showConfigHelper.value = false
         repository.signInLocally(displayName, email)
         _isSigningIn.value = false
     }
 
     fun signInAsDemo(displayName: String = "Explorer Pilgrim") {
-        signInLocally(displayName)
+        _isSigningIn.value = true
+        _errorMessage.value = null
+        _showConfigHelper.value = false
+        repository.signInAsDemo(displayName)
+        _isSigningIn.value = false
     }
 
     fun updateUserProfile(displayName: String, email: String, photoUrl: String?) {
         repository.updateUserProfile(displayName, email, photoUrl)
     }
 
-    fun signOut() {
-        repository.signOut()
+    fun signOut(context: Context? = null) {
         _errorMessage.value = null
+        _showConfigHelper.value = false
+        if (context != null) {
+            viewModelScope.launch {
+                repository.signOutAndClearCredentials(context)
+            }
+        } else {
+            repository.signOut()
+        }
     }
 
     fun clearError() {
         _errorMessage.value = null
+        _showConfigHelper.value = false
     }
 
     companion object {
